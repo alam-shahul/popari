@@ -676,7 +676,7 @@ class SpatialAffinityState(nn.Module):
         return {
             "sample_names": self.sample_names,
             "groups": self.groups,
-            "mode": self.mode,
+            "regularization_groups": self.regularization_groups,
             "parameterization": self.parameterization,
             "rank": self.rank,
         }
@@ -691,8 +691,11 @@ class SpatialAffinityState(nn.Module):
             raise RuntimeError(
                 f"{self.__class__.__name__} checkpoint groups do not match the current groups.",
             )
-        if state.get("mode") != self.mode:
-            raise RuntimeError(f"{self.__class__.__name__} checkpoint mode is incompatible with the current model.")
+        loaded_regularization_groups = {name: list(groups) for name, groups in state["regularization_groups"].items()}
+        if loaded_regularization_groups != self.regularization_groups:
+            raise RuntimeError(
+                f"{self.__class__.__name__} checkpoint regularization groups do not match the current model.",
+            )
         if state.get("parameterization", "full") != self.parameterization or state.get("rank", self.K) != self.rank:
             raise RuntimeError(
                 f"{self.__class__.__name__} checkpoint parameterization is incompatible with the model.",

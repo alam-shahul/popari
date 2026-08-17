@@ -114,3 +114,14 @@ def test_state_dict_reload_rejects_reordered_datasets(shared_model_factory, adat
 
     with pytest.raises(RuntimeError, match="samples"):
         mismatched_model.load_state_dict(state_dict)
+
+
+def test_state_dict_reload_rejects_different_regularization_groups(shared_model_factory):
+    model = shared_model_factory()
+    state_dict = model.state_dict()
+    mismatched_model = shared_model_factory(
+        regularization_groups={"all": ["_default"]},
+    )
+
+    with pytest.raises(RuntimeError, match="regularization groups"):
+        mismatched_model.load_state_dict(state_dict)
