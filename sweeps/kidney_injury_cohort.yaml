@@ -16,7 +16,7 @@ parameters:
     value: "{healthy:[Ctrl1,Ctrl2,Ctrl3],injured:[IRI1,IRI2,IRI3]}"
   "model.regularization_groups":
     values:
-      - null
+      - "{}"
       - "{all:[healthy,injured]}"
   "model.spatial_affinity_parameterization":
     value: full

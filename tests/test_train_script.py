@@ -205,7 +205,45 @@ def test_result_config_hash_changes_with_training_configuration():
     assert train_script.hash_config(first_result) != train_script.hash_config(second_result)
 
 
-def test_train_from_config_rejects_existing_result_directory(tmp_path, monkeypatch):
+def test_train_from_config_uses_complete_result_as_cache_hit(tmp_path, monkeypatch):
+    model_constructor, trainer_constructor, _, _, _ = mock_training(monkeypatch)
+    config = compose_train_config(
+        "data.dataset_path=/path/to/input.h5ad",
+        "model.K=10",
+        f"output_dir={tmp_path}",
+    )
+    result_directory = train_script.train_from_config(config)
+    (result_directory / "level_0.h5ad").touch()
+
+    cached_result = train_script.train_from_config(config)
+
+    assert cached_result == result_directory
+    assert model_constructor.call_count == 1
+    assert trainer_constructor.call_count == 1
+
+
+def test_train_from_config_records_tracked_cache_hit(tmp_path, monkeypatch):
+    model_constructor, _, _, _, _ = mock_training(monkeypatch)
+    record_cache_hit = Mock()
+    monkeypatch.setattr(train_script, "_record_cache_hit", record_cache_hit)
+    config = compose_train_config(
+        "data.dataset_path=/path/to/input.h5ad",
+        "model.K=10",
+        f"output_dir={tmp_path}",
+        "tracking.enabled=true",
+    )
+    result_directory = train_script.train_from_config(config)
+    (result_directory / "level_0.h5ad").touch()
+
+    train_script.train_from_config(config)
+
+    assert model_constructor.call_count == 1
+    wandb_kwargs, config_uuid, cached_directory = record_cache_hit.call_args.args
+    assert wandb_kwargs["config"]["config_uuid"] == config_uuid
+    assert cached_directory == result_directory
+
+
+def test_train_from_config_rejects_incomplete_result_directory(tmp_path, monkeypatch):
     mock_training(monkeypatch)
     config = compose_train_config(
         "data.dataset_path=/path/to/input.h5ad",
@@ -214,7 +252,7 @@ def test_train_from_config_rejects_existing_result_directory(tmp_path, monkeypat
     )
     train_script.train_from_config(config)
 
-    with pytest.raises(FileExistsError, match="Result directory already exists"):
+    with pytest.raises(FileExistsError, match="Incomplete result directory already exists"):
         train_script.train_from_config(config)
 
 
@@ -274,7 +312,6 @@ def test_kidney_wandb_sweeps_define_nine_local_result_runs():
             [parameters["model.regularization_groups"].get("value")],
         )
         for regularization_groups in regularization_values:
-            regularization_groups = "null" if regularization_groups is None else regularization_groups
             config = compose_train_config(
                 f"data.dataset_path={parameters['data.dataset_path']['value']}",
                 "model.K=10",

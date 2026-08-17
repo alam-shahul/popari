@@ -54,6 +54,18 @@ def hash_config(config: DictConfig) -> str:
     return str(uuid.UUID(digest))
 
 
+def _record_cache_hit(wandb_kwargs: dict, config_uuid: str, result_directory: Path) -> None:
+    """Record a completed local result for the W&B-assigned run."""
+
+    import wandb
+
+    run = wandb.init(**wandb_kwargs)
+    run.summary["cache_hit"] = True
+    run.summary["config_uuid"] = config_uuid
+    run.summary["result_directory"] = str(result_directory)
+    run.finish()
+
+
 def train_from_config(config: DictConfig) -> Path:
     """Train Popari from a resolved Hydra configuration."""
 
@@ -83,15 +95,9 @@ def train_from_config(config: DictConfig) -> Path:
     result_config = select_minimal_config(config, RESULT_CONFIG_KEYS)
     config_uuid = hash_config(result_config)
     result_directory = Path(config.output_dir).resolve() / config_uuid
-    try:
-        result_directory.mkdir(parents=True)
-    except FileExistsError as error:
-        raise FileExistsError(f"Result directory already exists: {result_directory}") from error
-
     resolved_config = OmegaConf.create(OmegaConf.to_container(config, resolve=True))
     resolved_config["config_uuid"] = config_uuid
     resolved_config["result_directory"] = str(result_directory)
-    OmegaConf.save(resolved_config, result_directory / "config.yaml")
 
     # Resolve W&B arguments.
     wandb_kwargs = None
@@ -101,6 +107,18 @@ def train_from_config(config: DictConfig) -> Path:
         wandb_kwargs.pop("upload_results")
         wandb_kwargs = {key: value for key, value in wandb_kwargs.items() if value is not None}
         wandb_kwargs["config"] = OmegaConf.to_container(resolved_config, resolve=True)
+
+    expected_results = [result_directory / f"level_{level}.h5ad" for level in range(config.model.hierarchical_levels)]
+    if result_directory.exists():
+        if all(path.is_file() for path in expected_results):
+            logger.info("Using cached Popari result at {}", result_directory)
+            if wandb_kwargs is not None:
+                _record_cache_hit(wandb_kwargs, config_uuid, result_directory)
+            return result_directory
+        raise FileExistsError(f"Incomplete result directory already exists: {result_directory}")
+
+    result_directory.mkdir(parents=True)
+    OmegaConf.save(resolved_config, result_directory / "config.yaml")
 
     model = Popari(**model_kwargs)
     with Trainer(
