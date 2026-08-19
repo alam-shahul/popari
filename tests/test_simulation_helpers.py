@@ -113,6 +113,8 @@ def test_generation_returns_plain_anndata_with_expected_schema():
     assert dataset.obs_names.is_unique
     assert dataset.X.shape == (36, 20)
     assert issparse(dataset.X)
+    assert issparse(dataset.layers["counts"])
+    assert np.issubdtype(dataset.layers["counts"].dtype, np.integer)
     assert dataset.obsm["spatial"].shape == (36, 2)
     assert dataset.simulation.ground_truth_X.shape == (36, 9)
     assert dataset.simulation.ground_truth_M.shape == (20, 9)
@@ -134,8 +136,28 @@ def test_generation_is_deterministic_and_shares_metagenes():
     second = generate_simulation(**kwargs)
 
     np.testing.assert_allclose(first.adata.X.toarray(), second.adata.X.toarray())
+    np.testing.assert_array_equal(
+        first.adata.layers["counts"].toarray(),
+        second.adata.layers["counts"].toarray(),
+    )
     np.testing.assert_allclose(first.adata.simulation.ground_truth_X, second.adata.simulation.ground_truth_X)
     np.testing.assert_allclose(first.adata.simulation.ground_truth_M, second.adata.simulation.ground_truth_M)
+
+
+def test_pseudocounts_are_scaled_rounding_of_gaussian_expression():
+    dataset = generate_simulation(
+        recipes={"layer": default_cortex_layer_recipe()},
+        config=_small_config(random_state=3),
+        replicates={"layer_0": "layer"},
+        calculate_neighbors=False,
+    ).adata
+
+    parameters = dataset.uns["simulation_parameters"]
+    expected = np.rint(dataset.X.toarray() * parameters["count_scale"]).astype(np.int64)
+    np.testing.assert_array_equal(dataset.layers["counts"].toarray(), expected)
+    assert parameters["count_generation"] == "scaled_rounding"
+    assert parameters["count_target_median_library_size"] == 10_000
+    assert np.median(expected.sum(axis=1)) == pytest.approx(10_000, rel=0.01)
 
 
 def test_spatial_dropout_requires_neighbor_calculation():

@@ -1,0 +1,17 @@
+# @package _global_
+
+preset: joint_improvement
+num_replicates: 5
+dropout: null
+
+simulation:
+  num_genes: 100
+  grid_size: 15
+  num_noise_metagenes: 0
+  sig_y_scale: 1.0
+  sig_x_scale: 1.0
+  real_metagene_parameter: 8.0
+  noise_metagene_parameter: 4.0
+  lambda_s: 1.0
+  random_state: 0
+  calculate_neighbors: true

@@ -48,6 +48,7 @@ SPATIAL_AFFINITY_DEMO_CELL_TYPES = {
     "Type C": [0, 0, 1],
 }
 SPATIAL_AFFINITY_DEMO_SCENARIOS = ("Alternating", "Checkers", "Monotype", "Layers")
+PSEUDOCOUNT_MEDIAN_LIBRARY_SIZE = 10_000
 
 
 @dataclass(frozen=True)
@@ -400,6 +401,29 @@ def _apply_spatial_dropout(
             adata.X[indices[independent_set[:num_dropout_cells]], gene_index] = 0
 
 
+def _add_pseudocounts(adata: ad.AnnData) -> None:
+    """Store a deterministic integer view of the simulated expression."""
+
+    expression = np.asarray(adata.X)
+    median_total = np.median(expression.sum(axis=1))
+    if not np.isfinite(median_total) or median_total <= 0:
+        raise ValueError("Simulated expression must have a positive finite median row sum.")
+
+    count_scale = PSEUDOCOUNT_MEDIAN_LIBRARY_SIZE / median_total
+    counts = np.rint(expression * count_scale).astype(np.int64)
+    if np.any(counts.sum(axis=1) == 0):
+        raise ValueError("Scaled rounding produced an observation with zero total counts.")
+
+    adata.layers["counts"] = csr_array(counts)
+    adata.uns["simulation_parameters"].update(
+        {
+            "count_generation": "scaled_rounding",
+            "count_scale": float(count_scale),
+            "count_target_median_library_size": PSEUDOCOUNT_MEDIAN_LIBRARY_SIZE,
+        },
+    )
+
+
 def generate_simulation(
     config: SimulationConfig | None = None,
     recipes: Mapping[str, SimulationRecipe] | None = None,
@@ -483,6 +507,7 @@ def generate_simulation(
 
     if selected_dropout is not None:
         _apply_spatial_dropout(adata, sample_axis, selected_dropout)
+    _add_pseudocounts(adata)
     adata.X = csr_array(adata.X)
     adata.popari.validate()
 

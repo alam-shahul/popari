@@ -1,0 +1,19 @@
+# @package _global_
+
+preset: hierarchical_cortex
+num_replicates: 1
+dropout:
+  sparsity: 0.15
+  random_state: 0
+
+simulation:
+  num_genes: 100
+  grid_size: 36
+  num_noise_metagenes: 0
+  sig_y_scale: 1.0
+  sig_x_scale: 1.0
+  real_metagene_parameter: 8.0
+  noise_metagene_parameter: 4.0
+  lambda_s: 1.0
+  random_state: 0
+  calculate_neighbors: true

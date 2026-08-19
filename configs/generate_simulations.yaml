@@ -1,0 +1,21 @@
+defaults:
+  - simulation_preset: joint_improvement
+  - _self_
+  - override hydra/job_logging: disabled
+
+output_dir: ../data/synthetic_cortex/generated_simulations
+verbose: 1
+
+hydra:
+  job:
+    chdir: false
+  output_subdir: null
+  run:
+    dir: .
+  sweep:
+    dir: .
+    subdir: .
+  sweeper:
+    params:
+      simulation.random_state: range(0,5)
+      simulation.sig_y_scale: 1.0,1.5,2.0,3.0
