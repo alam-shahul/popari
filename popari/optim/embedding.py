@@ -1,11 +1,8 @@
-import time
-
 import numpy as np
 import torch
-from loguru import logger
-from tqdm.auto import tqdm, trange
+from tqdm.auto import trange
 
-from popari.optim.batching import IndependentSet
+from popari.optim.batching import build_spatial_embedding_batches
 from popari.optim.nesterov import NesterovGD
 from popari.optim.projection import project2simplex, project2simplex_
 
@@ -225,251 +222,183 @@ def estimate_weights_nonspatial(
 
 
 @torch.no_grad()
-def estimate_weight_wnbr(
+def estimate_weights_spatial(
     level,
-    Y,
     M,
-    X,
-    sigma_yx,
-    prior_x_mode,
-    prior_x,
-    sample,
-    global_Z=None,
+    X=None,
+    *,
+    batches=None,
+    n_epochs=None,
     tol=1e-5,
-    update_alg="nesterov",
+    check_frequency=1,
+    inner_iterations=100,
+    rng=None,
 ):
-    """Estimate updated weights taking neighbor-neighbor interactions into
-    account.
+    """Estimate all spatially coupled embeddings in one batched loop."""
 
-    The optimization for all variables
-    min 1/2σ^2 || Y - diag(S) Z MT ||_2^2 + lam || S ||_1 + sum_{ij in E} ziT Σx-1 zj
+    if n_epochs is None:
+        n_epochs = level.embedding_mini_iterations
+    if n_epochs <= 0:
+        raise ValueError("n_epochs must be positive.")
+    if check_frequency <= 0:
+        raise ValueError("check_frequency must be positive.")
+    if inner_iterations <= 0:
+        raise ValueError("inner_iterations must be positive.")
+    X = level.embeddings.clone() if X is None else X.clone()
+    M = M.to(level.context["device"])
+    gram = M.T @ M
+    largest_eigenvalue = torch.linalg.eigvalsh(gram).max().item()
+    num_samples = len(level.sample_names)
+    num_observations = len(X)
 
-    for s_i
-    min 1/2σ^2 || y - M z s ||_2^2 + lam s
-    s* = max(0, ( yT M z / σ^2 - lam ) / ( zT MT M z / σ^2) )
+    linear = torch.empty_like(X)
+    inverse_variance = X.new_empty((num_observations, 1))
+    prior_rate = X.new_zeros((num_observations, 1))
+    sample_codes = torch.empty(num_observations, dtype=torch.long, device=X.device)
+    expression_norms = []
+    for sample_index, sample in enumerate(level.sample_names):
+        indices = level.sample_indices[sample]
+        expression = level.Ys[sample_index].to(level.context["device"])
+        sample_inverse_variance = level.sigma_yxs[sample_index].square().reciprocal()
+        linear.index_copy_(0, indices, (expression @ M) * sample_inverse_variance)
+        inverse_variance.index_copy_(0, indices, sample_inverse_variance.expand(len(indices), 1))
+        sample_codes.index_fill_(0, indices, sample_index)
+        expression_norms.append(expression.square().sum() * sample_inverse_variance)
+        prior_mode = level.prior_x_modes[sample_index]
+        if prior_mode == "exponential shared fixed":
+            sample_prior = level.prior_xs[sample_index][0][0].to(X.device)
+            prior_rate.index_copy_(0, indices, sample_prior.expand(len(indices), 1))
+        elif prior_mode is not None:
+            raise NotImplementedError(f"Unsupported embedding prior: {prior_mode!r}")
 
-    for Z
-    min 1/2σ^2 || Y - diag(S) Z MT ||_2^2 + sum_{ij in E} ziT Σx-1 zj
-    grad_i = MT M z s^2 / σ^2 - MT y s / σ^2 + sum_{j in Ei} Σx-1 zj
+    affinities = torch.stack([level.spatial_affinity.for_sample(sample) for sample in level.sample_names])
+    base_step_size = level.embedding_step_size_multiplier / (largest_eigenvalue * inverse_variance)
+    magnitude = torch.linalg.norm(X, dim=1, ord=1, keepdim=True)
+    normalized = X / magnitude
 
-    TODO: Try projected Newton's method.
-    TM: Inverse is precomputed once, and projection is cheap. Not sure if it works theoretically
-
-    """
-    # Precomputing quantities
-    MTM = M.T @ M / (sigma_yx**2)
-    YM = Y.to(M.device) @ M / (sigma_yx**2)
-    Ynorm = torch.square(Y).sum() / (sigma_yx**2)
-    base_step_size = level.embedding_step_size_multiplier / torch.linalg.eigvalsh(MTM).max().item()
-    S = torch.linalg.norm(X, dim=1, ord=1, keepdim=True)
-
-    if level.verbose >= 3:
-        logger.debug("Embedding magnitude range: {:.3e} to {:.3e}", S.min().item(), S.max().item())
-
-    Z = X / S
-    N = len(Z)
-
-    sample_indices = level.sample_indices[sample]
-    sample_indices_numpy = level.sample_axis.indices(sample)
-    sample_adjacency = level.adjacency[sample_indices_numpy][:, sample_indices_numpy]
-    if global_Z is None:
-        global_embedding = level.embeddings
-        global_Z = global_embedding / torch.linalg.norm(global_embedding, dim=1, ord=1, keepdim=True)
-    global_Z = global_Z.clone()
-    global_Z.index_copy_(0, sample_indices, Z)
-    adjacency_matrix = level.adjacency_matrix
-    Sigma_x_inv = level.spatial_affinity.for_sample(sample).to(level.context["device"])
-
-    def update_s():
-        S[:] = (YM * Z).sum(axis=1, keepdim=True)
-        if prior_x_mode == "exponential shared fixed":
-            # TODO: why divide by two?
-            S.sub_(prior_x[0][0] / 2)
-        elif not prior_x_mode:
-            pass
+    def update_magnitude(indices=None):
+        if indices is None:
+            selected_normalized = normalized
+            selected_linear = linear
+            selected_inverse_variance = inverse_variance
+            selected_prior = prior_rate
         else:
-            raise NotImplementedError
+            selected_normalized = normalized.index_select(0, indices)
+            selected_linear = linear.index_select(0, indices)
+            selected_inverse_variance = inverse_variance.index_select(0, indices)
+            selected_prior = prior_rate.index_select(0, indices)
+        numerator = (selected_linear * selected_normalized).sum(dim=1, keepdim=True)
+        numerator.sub_(selected_prior / 2)
+        denominator = ((selected_normalized @ gram) * selected_normalized).sum(dim=1, keepdim=True)
+        denominator.mul_(selected_inverse_variance)
+        updated = numerator.div_(denominator).clamp_(min=1e-5)
+        if indices is None:
+            magnitude.copy_(updated)
+        else:
+            magnitude.index_copy_(0, indices, updated)
 
-        denominator = ((Z @ MTM) * Z).sum(axis=1, keepdim=True)
-        S.div_(denominator)
-        S.clip_(min=1e-5)
-
-    def calc_func_grad(Z_batch, S_batch, quad, linear):
-        t = (Z_batch @ quad).mul_(S_batch**2)
-        f = (t * Z_batch).sum() / 2
-        g = t
-        t = linear
-        f -= (t * Z_batch).sum()
-        g -= t
-        g.sub_(g.sum(1, keepdim=True))
-
-        return f.item(), g
-
-    def update_z_gd(Z):
-        step_size = base_step_size / S.square()
-        pbar = tqdm(range(N), leave=False, disable=True)
-        for idx in IndependentSet(
-            sample_adjacency,
-            device=level.context["device"],
-            batch_size=128,
-        ):
-            global_idx = sample_indices.index_select(0, idx)
-            step_size_scale = 1
-            quad_batch = MTM
-            linear_batch = (
-                YM[idx] * S[idx] - torch.index_select(adjacency_matrix, 0, global_idx) @ global_Z @ Sigma_x_inv
-            )
-            Z_batch = Z[idx].contiguous()
-            S_batch = S[idx].contiguous()
-            step_size_batch = step_size[idx].contiguous()
-            func, grad = calc_func_grad(Z_batch, S_batch, quad_batch, linear_batch)
-            while True:
-                Z_batch_new = Z_batch - step_size_batch * step_size_scale * grad
-                if level.use_inplace_ops:
-                    Z_batch_new = project2simplex_(Z_batch_new, dim=1)
-                else:
-                    Z_batch_new = project2simplex(Z_batch_new, dim=1)
-                dZ = Z_batch_new.sub(Z_batch).abs().max().item()
-                func_new, grad_new = calc_func_grad(Z_batch_new, S_batch, quad_batch, linear_batch)
-                if func_new < func:
-                    Z_batch = Z_batch_new
-                    func = func_new
-                    grad = grad_new
-                    step_size_scale *= 1.1
-                    continue
-                else:
-                    step_size_scale *= 0.5
-                if dZ < tol or step_size_scale < 0.5:
-                    break
-            assert step_size_scale > 0.1
-            Z[idx] = Z_batch
-            global_Z.index_copy_(0, global_idx, Z_batch)
-            pbar.set_description(f"Updating Z w/ nbrs via line search: lr={step_size_scale:.1e}")
-            pbar.update(len(idx))
-        pbar.close()
-
-        return Z
-
-    def update_z_gd_nesterov(Z):
-        pbar = trange(N, leave=False, disable=True, desc="Updating Z w/ nbrs via Nesterov GD")
-
-        neighbor_Z = torch.index_select(adjacency_matrix, 0, sample_indices) @ global_Z
-        func, grad = calc_func_grad(Z, S, MTM, YM * S - neighbor_Z @ Sigma_x_inv / 2)
-        for idx in IndependentSet(
-            sample_adjacency,
-            device=level.context["device"],
-            batch_size=1024,
-        ):
-            global_idx = sample_indices.index_select(0, idx)
-            quad_batch = MTM
-            linear_batch_spatial = -torch.index_select(adjacency_matrix, 0, global_idx) @ global_Z @ Sigma_x_inv
-            Z_batch = Z[idx].contiguous()
-            S_batch = S[idx].contiguous()
-
-            optimizer = NesterovGD(Z_batch, base_step_size / S_batch.square())
-            ppbar = trange(100, leave=False, disable=level.verbose < 3, dynamic_ncols=True, mininterval=1)
-            for i_iter in ppbar:
-                if level.embedding_acceleration_trick:
-                    update_s()  # TODO: update S_batch directly
-                S_batch = S[idx].contiguous()
-                linear_batch = linear_batch_spatial + YM[idx] * S_batch
-                if i_iter == 0:
-                    func, grad = calc_func_grad(Z_batch, S_batch, quad_batch, linear_batch)
-                    neighbor_Z = torch.index_select(adjacency_matrix, 0, sample_indices) @ global_Z
-                    func, grad = calc_func_grad(Z, S, MTM, YM * S - neighbor_Z @ Sigma_x_inv / 2)
-                NesterovGD.step_size = base_step_size / S_batch.square()  # TM: I think this converges as s converges
-                func, grad = calc_func_grad(Z_batch, S_batch, quad_batch, linear_batch)
-                # grad_limit = torch.quantile(torch.abs(grad), 0.9)
-                # max_before = torch.max(torch.abs(grad))
-                # grad.clamp_(min=-grad_limit, max=grad_limit)
-                # max_after = torch.max(torch.abs(grad))
-                Z_batch_prev = Z_batch.clone()
-                Z_batch = optimizer.step(grad)
-                # if max(torch.linalg.norm(Z_batch_copy, ord=1, axis=1)) > 1000:
-                #     print(f"L1 norm of Z_batch_copy: {torch.linalg.norm(Z_batch_copy, ord=1, axis=1)}")
-                #     print(f"Max L1 norm of Z_batch_copy: {max(torch.linalg.norm(Z_batch_copy, ord=1, axis=1))}")
-                #     print(f"L2 norm of Z_batch_copy: {torch.linalg.norm(Z_batch_copy, ord=2, axis=1)}")
-                #     print(f"Max L2 norm of Z_batch_copy: {max(torch.linalg.norm(Z_batch_copy, ord=2, axis=1))}")
-                #     print(f"Grad: {grad}")
-                #     print(f"Grad max before: {max_before}")
-                #     print(f"grad limit:{grad_limit}")
-                #     print(f"Grad max after: {max_after}")
-
-                if level.use_inplace_ops:
-                    Z_batch = project2simplex_(Z_batch, dim=1)
-                else:
-                    Z_batch = project2simplex(Z_batch, dim=1)
-
-                optimizer.set_parameters(Z_batch)
-
-                dZ = (Z_batch_prev - Z_batch).abs().max().item()
-                Z[idx] = Z_batch
-                global_Z.index_copy_(0, global_idx, Z_batch)
-                description = f"func={func:.1e}, dZ={dZ:.1e}"
-                ppbar.set_description(description)
-                if dZ < tol:
-                    break
-            ppbar.close()
-
-            Z[idx] = Z_batch
-            global_Z.index_copy_(0, global_idx, Z_batch)
-            func, grad = calc_func_grad(Z_batch, S_batch, quad_batch, linear_batch)
-            neighbor_Z = torch.index_select(adjacency_matrix, 0, sample_indices) @ global_Z
-            func, grad = calc_func_grad(Z, S, MTM, YM * S - neighbor_Z @ Sigma_x_inv / 2)
-            pbar.update(len(idx))
-        pbar.close()
-        neighbor_Z = torch.index_select(adjacency_matrix, 0, sample_indices) @ global_Z
-        func, grad = calc_func_grad(Z, S, MTM, YM * S - neighbor_Z @ Sigma_x_inv / 2)
-
-        return Z
-
-    def compute_loss():
-        X = Z * S
-        neighbor_Z = torch.index_select(adjacency_matrix, 0, sample_indices) @ global_Z
-        return _embedding_loss(
-            X,
-            MTM,
-            YM,
-            Ynorm,
-            prior_x_mode,
-            prior_x,
-            neighbor_embeddings=neighbor_Z,
-            spatial_affinity=Sigma_x_inv,
-        ).item()
-
-    # TM: consider combine compute_loss and update_z to remove a call to torch.sparse.mm
-    # TM: the above idea is not practical if we update only a subset of nodes each time
-
-    loss = np.inf
-    pbar = trange(
-        level.embedding_mini_iterations,
-        desc="Spatial embedding optimization",
+    active_samples = torch.ones(num_samples, dtype=torch.bool, device=X.device)
+    progress_bar = trange(
+        n_epochs,
+        desc="Batched spatial embedding optimization",
         leave=False,
         disable=level.verbose < 2,
         dynamic_ncols=True,
         mininterval=1,
     )
+    for epoch in progress_bar:
+        epoch_batches = build_spatial_embedding_batches(level, rng=rng) if batches is None else batches
+        update_magnitude()
+        previous_normalized = normalized.clone()
 
-    for epoch in pbar:
-        update_s()
-        Z_prev = Z.clone().detach()
-        # We may use Nesterov first and then vanilla GD in later iterations
-        # update_z_mu(Z)
-        # update_z_gd(Z)
-        if update_alg == "gd":
-            Z = update_z_gd(Z)
-        elif update_alg == "nesterov":
-            Z = update_z_gd_nesterov(Z)
+        for batch in epoch_batches:
+            active_rows = active_samples.index_select(0, batch.sample_ids)
+            indices = batch.indices[active_rows]
+            batch_sample_ids = batch.sample_ids[active_rows]
+            positions = batch.positions[active_rows]
+            if len(indices) == 0:
+                continue
 
-        loss_prev = loss
-        loss = compute_loss()
-        dloss = loss_prev - loss
-        dZ = (Z_prev - Z).abs().max().item()
-        pbar.set_description(
-            f"Updating weight w/ neighbors: loss = {loss:.1e} " f"δloss = {dloss:.1e} " f"δZ = {dZ:.1e}",
+            neighbor_normalized = torch.index_select(level.adjacency_matrix, 0, indices) @ normalized
+            packed_neighbors = normalized.new_zeros((num_samples, batch.max_sample_size, level.K))
+            packed_neighbors[batch_sample_ids, positions] = neighbor_normalized
+            packed_spatial = torch.bmm(packed_neighbors, affinities)
+            spatial_linear = -packed_spatial[batch_sample_ids, positions]
+
+            normalized_batch = normalized.index_select(0, indices).contiguous()
+            magnitude_batch = magnitude.index_select(0, indices).contiguous()
+            optimizer = NesterovGD(
+                normalized_batch,
+                base_step_size.index_select(0, indices) / magnitude_batch.square(),
+            )
+            present_samples = torch.zeros(num_samples, dtype=torch.bool, device=X.device)
+            present_samples[batch_sample_ids] = True
+            active_batch_samples = present_samples.clone()
+
+            for inner_iteration in range(inner_iterations):
+                if level.embedding_acceleration_trick:
+                    update_magnitude(indices)
+                magnitude_batch = magnitude.index_select(0, indices)
+                normalized_batch = normalized.index_select(0, indices)
+                expression_gradient = (normalized_batch @ gram).mul_(
+                    inverse_variance.index_select(0, indices) * magnitude_batch.square(),
+                )
+                batch_linear = linear.index_select(0, indices) * magnitude_batch + spatial_linear
+                gradient = expression_gradient - batch_linear
+                gradient.sub_(gradient.sum(dim=1, keepdim=True))
+
+                previous_batch = normalized_batch
+                candidate = optimizer.step(gradient)
+                if level.use_inplace_ops:
+                    candidate = project2simplex_(candidate, dim=1)
+                else:
+                    candidate = project2simplex(candidate, dim=1)
+                active_batch_rows = active_batch_samples.index_select(0, batch_sample_ids)
+                normalized_batch = torch.where(active_batch_rows[:, None], candidate, normalized_batch)
+                optimizer.set_parameters(normalized_batch)
+                normalized.index_copy_(0, indices, normalized_batch)
+
+                should_check = (inner_iteration + 1) % check_frequency == 0 or inner_iteration + 1 == inner_iterations
+                if should_check:
+                    row_change = (normalized_batch - previous_batch).abs().amax(dim=1)
+                    sample_change = normalized.new_zeros(num_samples)
+                    sample_change.scatter_reduce_(
+                        0,
+                        batch_sample_ids,
+                        row_change,
+                        reduce="amax",
+                        include_self=False,
+                    )
+                    active_batch_samples &= ~present_samples | (sample_change >= tol)
+                    if not (active_batch_samples & present_samples).any().item():
+                        break
+
+        should_check = (epoch + 1) % check_frequency == 0 or epoch + 1 == n_epochs
+        if should_check:
+            row_change = (normalized - previous_normalized).abs().amax(dim=1)
+            sample_change = normalized.new_zeros(num_samples)
+            sample_change.scatter_reduce_(0, sample_codes, row_change, reduce="amax", include_self=False)
+            active_samples &= sample_change >= tol
+            progress_bar.set_postfix(delta=f"{sample_change.max().item():.1e}")
+            if not active_samples.any().item():
+                break
+    progress_bar.close()
+
+    final_embeddings = normalized * magnitude
+    neighbor_normalized = level.adjacency_matrix @ normalized
+    losses = []
+    for sample_index, sample in enumerate(level.sample_names):
+        indices = level.sample_indices[sample]
+        losses.append(
+            _embedding_loss(
+                final_embeddings.index_select(0, indices),
+                gram * inverse_variance[indices[0]],
+                linear.index_select(0, indices),
+                expression_norms[sample_index],
+                level.prior_x_modes[sample_index],
+                tuple(value.to(X.device) for value in level.prior_xs[sample_index]),
+                neighbor_embeddings=neighbor_normalized.index_select(0, indices),
+                spatial_affinity=affinities[sample_index],
+            ),
         )
-        if dZ < tol:
-            break
-
-    X_final = Z * S
-    return loss, X_final
+    return torch.stack(losses).mean().item(), final_embeddings

@@ -9,7 +9,7 @@ from tqdm.auto import trange
 
 from popari._sparse import convert_numpy_to_pytorch_sparse_coo
 from popari.model import Popari
-from popari.optim.embedding import estimate_weight_wnbr, estimate_weights_nonspatial
+from popari.optim.embedding import estimate_weights_nonspatial, estimate_weights_spatial
 from popari.optim.metagene import estimate_metagenes
 from popari.optim.spatial_affinity import estimate_spatial_affinities
 from popari.schema import BIN_ASSIGNMENTS_KEY
@@ -42,6 +42,7 @@ class Trainer:
         self.wandb_run = None
         self._owns_wandb_run = False
         self.spatial_affinity_optimizer = None
+        self._embedding_rng = None
 
         if use_wandb:
             self._initialize_wandb(wandb_kwargs or {})
@@ -129,28 +130,18 @@ class Trainer:
             level.mark_dirty()
             return {"embedding_loss": loss}
 
-        losses = []
-        global_embedding = level.embeddings
-        global_normalized = global_embedding / torch.linalg.norm(global_embedding, dim=1, ord=1, keepdim=True)
-        for sample_index, sample in enumerate(level.sample_names):
-            arguments = (
-                level,
-                level.Ys[sample_index].to(level.context["device"]),
-                level.metagenes.to(level.context["device"]),
-                level.embedding(sample).to(level.context["device"]),
-                level.sigma_yxs[sample_index],
-                level.prior_x_modes[sample_index],
-                level.prior_xs[sample_index],
-            )
-            loss, embedding = estimate_weight_wnbr(*arguments, sample, global_normalized)
-
-            level.set_embedding(sample, embedding)
-            normalized = embedding / torch.linalg.norm(embedding, dim=1, ord=1, keepdim=True)
-            global_normalized.index_copy_(0, level.sample_indices[sample], normalized)
-            losses.append(loss)
+        if self._embedding_rng is None:
+            self._embedding_rng = np.random.RandomState(level.random_state)
+        loss, embeddings = estimate_weights_spatial(
+            level,
+            level.metagenes,
+            rng=self._embedding_rng,
+        )
+        with torch.no_grad():
+            level.embeddings.copy_(embeddings)
 
         level.mark_dirty()
-        return {"embedding_loss": float(np.mean(losses))}
+        return {"embedding_loss": loss}
 
     def _update_spatial_affinities(
         self,

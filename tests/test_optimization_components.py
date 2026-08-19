@@ -4,13 +4,16 @@ import numpy as np
 import pytest
 import torch
 
+from popari.optim.batching import build_spatial_embedding_batches
 from popari.optim.embedding import (
     _embedding_loss,
-    estimate_weight_wnbr,
     estimate_weight_wonbr,
     estimate_weights_nonspatial,
+    estimate_weights_spatial,
 )
 from popari.optim.metagene import _metagene_loss, estimate_metagenes
+from popari.optim.nesterov import NesterovGD
+from popari.optim.projection import project2simplex, project2simplex_
 from popari.optim.simplex_integral import integrate_of_exponential_over_simplex
 from popari.optim.spatial_affinity import _spatial_affinity_loss, _spatial_affinity_losses, estimate_spatial_affinities
 from popari.train import Trainer
@@ -73,6 +76,84 @@ def _embedding_objective(level, sample_index, embedding, *, use_neighbors):
         level.prior_xs[sample_index],
         **kwargs,
     )
+
+
+@torch.no_grad()
+def _sequential_spatial_embedding_reference(level, batches, *, inner_iterations=100, tol=1e-5):
+    """Run one historical sample-sequential update with injected batches."""
+
+    metagenes = level.metagenes.to(level.context["device"])
+    global_normalized = level.embeddings / level.embeddings.sum(dim=1, keepdim=True)
+    updated_embeddings = level.embeddings.clone()
+
+    for sample_index, sample in enumerate(level.sample_names):
+        sample_indices = level.sample_indices[sample]
+        local_by_global = torch.full(
+            (level.adata.n_obs,),
+            -1,
+            dtype=torch.long,
+            device=sample_indices.device,
+        )
+        local_by_global[sample_indices] = torch.arange(len(sample_indices), device=sample_indices.device)
+        expression = level.Ys[sample_index].to(level.context["device"])
+        sigma_yx = level.sigma_yxs[sample_index]
+        quadratic = metagenes.T @ metagenes / sigma_yx.square()
+        linear = expression @ metagenes / sigma_yx.square()
+        base_step_size = level.embedding_step_size_multiplier / torch.linalg.eigvalsh(quadratic).max().item()
+        embedding = updated_embeddings.index_select(0, sample_indices)
+        magnitude = embedding.sum(dim=1, keepdim=True)
+        normalized = embedding / magnitude
+        global_normalized = global_normalized.clone()
+        global_normalized.index_copy_(0, sample_indices, normalized)
+        affinity = level.spatial_affinity.for_sample(sample).to(level.context["device"])
+
+        def update_magnitude():
+            magnitude.copy_((linear * normalized).sum(dim=1, keepdim=True))
+            prior_mode = level.prior_x_modes[sample_index]
+            if prior_mode == "exponential shared fixed":
+                magnitude.sub_(level.prior_xs[sample_index][0][0] / 2)
+            elif prior_mode is not None:
+                raise NotImplementedError
+            denominator = ((normalized @ quadratic) * normalized).sum(dim=1, keepdim=True)
+            magnitude.div_(denominator).clamp_(min=1e-5)
+
+        update_magnitude()
+        for batch in batches:
+            sample_rows = batch.sample_ids == sample_index
+            if not sample_rows.any():
+                continue
+            global_indices = batch.indices[sample_rows]
+            local_indices = local_by_global.index_select(0, global_indices)
+            spatial_linear = -(
+                torch.index_select(level.adjacency_matrix, 0, global_indices) @ global_normalized @ affinity
+            )
+            normalized_batch = normalized.index_select(0, local_indices).contiguous()
+            magnitude_batch = magnitude.index_select(0, local_indices).contiguous()
+            optimizer = NesterovGD(normalized_batch, base_step_size / magnitude_batch.square())
+
+            for _ in range(inner_iterations):
+                if level.embedding_acceleration_trick:
+                    update_magnitude()
+                magnitude_batch = magnitude.index_select(0, local_indices)
+                gradient = (normalized_batch @ quadratic).mul_(magnitude_batch.square())
+                gradient.sub_(linear.index_select(0, local_indices) * magnitude_batch + spatial_linear)
+                gradient.sub_(gradient.sum(dim=1, keepdim=True))
+                previous = normalized_batch.clone()
+                normalized_batch = optimizer.step(gradient)
+                normalized_batch = (
+                    project2simplex_(normalized_batch, dim=1)
+                    if level.use_inplace_ops
+                    else project2simplex(normalized_batch, dim=1)
+                )
+                optimizer.set_parameters(normalized_batch)
+                normalized.index_copy_(0, local_indices, normalized_batch)
+                global_normalized.index_copy_(0, global_indices, normalized_batch)
+                if (previous - normalized_batch).abs().max().item() < tol:
+                    break
+
+        updated_embeddings.index_copy_(0, sample_indices, normalized * magnitude)
+
+    return updated_embeddings
 
 
 def _metagene_objective(level, metagenes, replicate_mask):
@@ -770,34 +851,113 @@ def test_batched_nonspatial_convergence_matches_sequential_objective(shared_mode
     assert torch.isfinite(batched).all()
 
 
-def test_direct_estimate_weight_wnbr_reduces_loss(shared_model_factory):
-    model = shared_model_factory()
-    model.hierarchy[-1]._recompute_observation_noise()
-    dataset_index = 0
-    sample = model.replicate_names[dataset_index]
-    y = model.hierarchy[-1].Ys[dataset_index].to(model.hierarchy[-1].context["device"])
-    m = model.hierarchy[-1].metagenes.to(model.hierarchy[-1].context["device"])
-    x = model.hierarchy[-1].embedding(sample).clone().to(model.hierarchy[-1].context["device"])
-    sigma_yx = model.hierarchy[-1].sigma_yxs[dataset_index].item()
-    prior_x_mode = model.hierarchy[-1].prior_x_modes[dataset_index]
-    prior_x = model.hierarchy[-1].prior_xs[dataset_index]
+def test_spatial_embedding_batches_cover_independent_observations(shared_model_factory):
+    level = shared_model_factory().hierarchy[-1]
+    batches = build_spatial_embedding_batches(level, rng=np.random.RandomState(level.random_state))
+    all_indices = torch.cat([batch.indices.cpu() for batch in batches])
 
-    initial_loss = _embedding_objective(model.hierarchy[-1], dataset_index, x, use_neighbors=True)
-    updated_loss, updated_x = estimate_weight_wnbr(
-        model.hierarchy[-1],
-        y,
-        m,
-        x,
-        sigma_yx,
-        prior_x_mode,
-        prior_x,
-        sample,
-        tol=1e-4,
+    assert torch.equal(all_indices.sort().values, torch.arange(level.adata.n_obs))
+    for batch in batches:
+        indices = batch.indices.cpu().numpy()
+        assert level.adjacency[indices][:, indices].nnz == 0
+        np.testing.assert_array_equal(level.sample_axis.codes[indices], batch.sample_ids.cpu().numpy())
+
+
+def test_spatial_embedding_batches_are_resampled(shared_model_factory):
+    level = shared_model_factory().hierarchy[-1]
+    rng = np.random.RandomState(level.random_state)
+    first = build_spatial_embedding_batches(level, rng=rng)
+    second = build_spatial_embedding_batches(level, rng=rng)
+
+    first_partition = [batch.indices.cpu().tolist() for batch in first]
+    second_partition = [batch.indices.cpu().tolist() for batch in second]
+    assert first_partition != second_partition
+
+
+@pytest.mark.parametrize("parameterization", ["full", "factorized"])
+def test_estimate_weights_spatial_reduces_loss(shared_model_factory, parameterization):
+    model = shared_model_factory(
+        embedding_mini_iterations=20,
+        spatial_affinity_parameterization=parameterization,
+        spatial_affinity_rank=2,
     )
+    level = model.hierarchy[-1]
+    level._recompute_observation_noise()
+    initial_loss = level.forward(use_spatial=True).item()
+
+    updated_loss, updated_embeddings = estimate_weights_spatial(
+        level,
+        level.metagenes,
+        rng=np.random.RandomState(level.random_state),
+    )
+    with torch.no_grad():
+        level.embeddings.copy_(updated_embeddings)
+    final_loss = level.forward(use_spatial=True).item()
 
     assert np.isfinite(updated_loss)
-    assert updated_loss <= initial_loss + 1e-4
-    assert torch.all(updated_x >= 0)
+    assert final_loss <= initial_loss * (1 + 1e-8)
+    assert torch.all(updated_embeddings >= 0)
+    assert torch.isfinite(updated_embeddings).all()
+
+
+def test_estimate_weights_spatial_is_deterministic(shared_model_factory):
+    models = [shared_model_factory(embedding_mini_iterations=5) for _ in range(2)]
+    results = []
+    for model in models:
+        level = model.hierarchy[-1]
+        level._recompute_observation_noise()
+        results.append(
+            estimate_weights_spatial(
+                level,
+                level.metagenes,
+                rng=np.random.RandomState(level.random_state),
+            ),
+        )
+
+    assert results[0][0] == pytest.approx(results[1][0], rel=1e-12, abs=1e-12)
+    torch.testing.assert_close(results[0][1], results[1][1], rtol=1e-12, atol=1e-12)
+
+
+def test_estimate_weights_spatial_supports_exponential_priors(shared_model_factory):
+    model = shared_model_factory(
+        embedding_mini_iterations=5,
+        prior_x_modes=["exponential shared fixed"] * 2,
+    )
+    level = model.hierarchy[-1]
+    level._recompute_observation_noise()
+
+    loss, embeddings = estimate_weights_spatial(
+        level,
+        level.metagenes,
+        rng=np.random.RandomState(level.random_state),
+    )
+
+    assert np.isfinite(loss)
+    assert torch.isfinite(embeddings).all()
+    assert torch.all(embeddings >= 0)
+
+
+def test_batched_spatial_embeddings_match_historical_fixed_schedule(shared_model_factory):
+    models = [shared_model_factory(embedding_mini_iterations=1) for _ in range(2)]
+    for model in models:
+        model.hierarchy[-1]._recompute_observation_noise()
+
+    combined_batches = build_spatial_embedding_batches(
+        models[0].hierarchy[-1],
+        rng=np.random.RandomState(models[0].hierarchy[-1].random_state),
+    )
+    combined = estimate_weights_spatial(
+        models[0].hierarchy[-1],
+        models[0].hierarchy[-1].metagenes,
+        batches=combined_batches,
+        n_epochs=1,
+    )
+    sequential = _sequential_spatial_embedding_reference(
+        models[1].hierarchy[-1],
+        combined_batches,
+    )
+
+    torch.testing.assert_close(combined[1], sequential, rtol=1e-10, atol=1e-12)
 
 
 def test_update_embeddings_with_neighbors_changes_values(shared_model_factory):

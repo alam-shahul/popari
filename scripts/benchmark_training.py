@@ -56,6 +56,7 @@ def _run_single(
     nmf_variant: str,
     embedding_mini_iterations: int,
     report_nll: bool,
+    random_state: int,
 ):
     import torch
 
@@ -80,7 +81,7 @@ def _run_single(
             import anndata as ad
             import pandas as pd
 
-            rng = np.random.default_rng(0)
+            rng = np.random.default_rng(random_state)
             datasets = [
                 _make_dataset(
                     rng,
@@ -108,7 +109,7 @@ def _run_single(
                 initialization_method="svd",
                 torch_context=context,
                 initial_context=context,
-                random_state=0,
+                random_state=random_state,
                 verbose=0,
                 embedding_mini_iterations=embedding_mini_iterations,
             )
@@ -179,6 +180,14 @@ def _run_single(
             elif component == "nmf-embedding":
                 trainer.training_level._recompute_observation_noise()
                 update_nmf_embeddings(trainer)
+            elif component == "spatial-embedding":
+                trainer.training_level._recompute_observation_noise()
+                for _ in range(rounds):
+                    trainer._update_embeddings(use_neighbors=True)
+            elif component == "spatial-step":
+                for _ in range(rounds):
+                    trainer._update_parameters(update_spatial_affinities=False)
+                    trainer._update_embeddings(use_neighbors=True)
             else:
                 for _ in range(rounds):
                     trainer._update_parameters(update_spatial_affinities=False)
@@ -194,7 +203,10 @@ def _run_single(
                 end = time.process_time()
                 peak_memory_bytes = 0
             nll = np.asarray(
-                trainer.model.nll(level=trainer.model.hierarchical_levels - 1, use_spatial=False),
+                trainer.model.nll(
+                    level=trainer.model.hierarchical_levels - 1,
+                    use_spatial=component in {"affinity", "training", "spatial-embedding", "spatial-step"},
+                ),
             ).item()
             return end - start, peak_memory_bytes, nll
 
@@ -224,6 +236,7 @@ def _run_single(
         "nmf_variant": nmf_variant,
         "embedding_mini_iterations": embedding_mini_iterations,
         "report_nll": report_nll,
+        "random_state": random_state,
         "timings": timings,
         "median_seconds": float(np.median(timings)),
         "mean_seconds": float(np.mean(timings)),
@@ -274,6 +287,8 @@ def _run_subprocess(script_path: Path, repo_root: Path, args):
             "--embedding-mini-iterations",
             str(args.embedding_mini_iterations),
             *(["--report-nll"] if args.report_nll else []),
+            "--random-state",
+            str(args.random_state),
         ],
         capture_output=True,
         text=True,
@@ -315,7 +330,15 @@ def main():
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument(
         "--component",
-        choices=["affinity", "training", "nmf-embedding", "nmf-step", "nmf-training"],
+        choices=[
+            "affinity",
+            "training",
+            "nmf-embedding",
+            "nmf-step",
+            "nmf-training",
+            "spatial-embedding",
+            "spatial-step",
+        ],
         default="affinity",
     )
     parser.add_argument("--num-samples", type=int, default=6)
@@ -330,6 +353,7 @@ def main():
     )
     parser.add_argument("--embedding-mini-iterations", type=int, default=100)
     parser.add_argument("--report-nll", action="store_true")
+    parser.add_argument("--random-state", type=int, default=0)
     parser.add_argument("--single-run", action="store_true")
     args = parser.parse_args()
 
@@ -380,6 +404,7 @@ def main():
             args.nmf_variant,
             args.embedding_mini_iterations,
             args.report_nll,
+            args.random_state,
         )
         return
 
