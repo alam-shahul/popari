@@ -6,52 +6,24 @@ import torch
 from popari._graph import graph_neighbors
 
 
-class IndependentSet:
-    """Yield batches whose nodes are pairwise nonadjacent."""
+def _independent_set_batches(adjacency, *, batch_size, device, rng):
+    """Yield randomized batches whose nodes are pairwise nonadjacent."""
 
-    def __init__(self, adjacency, device, batch_size=50, indices=None, rng=None):
-        self.N = adjacency.shape[0]
-        self.adjacency = adjacency
-        self.batch_size = batch_size
-        self.indices = np.arange(self.N) if indices is None else np.asarray(indices, dtype=np.int64)
-        self.indices_remaining = None
-        self.device = device
-        self.rng = np.random if rng is None else rng
-
-    def __iter__(self):
-        self.indices_remaining = set(self.indices)
-        return self
-
-    def __next__(self):
-        if len(self.indices_remaining) == 0:
-            raise StopIteration
-
-        valid_indices = sample_graph_iid(
-            self.adjacency,
-            self.indices_remaining,
-            self.batch_size,
-            rng=self.rng,
+    remaining = set(range(adjacency.shape[0]))
+    while remaining:
+        candidates = rng.choice(
+            list(remaining),
+            size=min(batch_size, len(remaining)),
+            replace=False,
         )
-        self.indices_remaining -= set(valid_indices)
-        return torch.tensor(valid_indices, device=self.device, dtype=torch.long)
-
-
-def sample_graph_iid(adjacency, indices_remaining, sample_size, *, rng=None):
-    rng = np.random if rng is None else rng
-    valid_indices = []
-    excluded_indices = set()
-    effective_batch_size = min(sample_size, len(indices_remaining))
-    candidate_indices = rng.choice(
-        list(indices_remaining),
-        size=effective_batch_size,
-        replace=False,
-    )
-    for index in candidate_indices:
-        if index not in excluded_indices:
-            valid_indices.append(index)
-            excluded_indices.update(graph_neighbors(adjacency, index))
-
-    return valid_indices
+        selected = []
+        excluded = set()
+        for index in candidates:
+            if index not in excluded:
+                selected.append(index)
+                excluded.update(graph_neighbors(adjacency, index))
+        remaining.difference_update(selected)
+        yield torch.tensor(selected, device=device, dtype=torch.long)
 
 
 class SpatialEmbeddingBatch(NamedTuple):
@@ -62,53 +34,61 @@ class SpatialEmbeddingBatch(NamedTuple):
     positions: torch.Tensor
     max_sample_size: int
 
+    def select(self, rows):
+        """Return selected rows while preserving their packed positions."""
 
-def _combine_spatial_embedding_batches(sample_batches):
-    batches = []
-    max_rounds = max(map(len, sample_batches), default=0)
-    for round_index in range(max_rounds):
-        chunks = []
-        sample_ids = []
-        positions = []
-        max_sample_size = 0
-        for sample_index, per_sample_batches in enumerate(sample_batches):
-            if round_index >= len(per_sample_batches):
-                continue
-            chunk = per_sample_batches[round_index]
-            chunks.append(chunk)
-            sample_ids.append(torch.full_like(chunk, sample_index))
-            positions.append(torch.arange(len(chunk), device=chunk.device))
-            max_sample_size = max(max_sample_size, len(chunk))
-        batches.append(
-            SpatialEmbeddingBatch(
-                indices=torch.cat(chunks),
-                sample_ids=torch.cat(sample_ids),
-                positions=torch.cat(positions),
-                max_sample_size=max_sample_size,
-            ),
+        return SpatialEmbeddingBatch(
+            self.indices[rows],
+            self.sample_ids[rows],
+            self.positions[rows],
+            self.max_sample_size,
         )
-    return batches
 
+    def matmul_by_sample(self, values, matrices):
+        """Right-multiply each row by its sample-specific matrix."""
 
-def _sample_spatial_embedding_batches(level, sample, batch_size, rng):
-    sample_indices_numpy = level.sample_axis.indices(sample)
-    sample_adjacency = level.adjacency[sample_indices_numpy][:, sample_indices_numpy]
-    sample_indices = level.sample_indices[sample]
-    return [
-        sample_indices.index_select(0, local_indices)
-        for local_indices in IndependentSet(
-            sample_adjacency,
-            device=level.context["device"],
-            batch_size=batch_size,
-            rng=rng,
-        )
-    ]
+        packed = values.new_zeros((len(matrices), self.max_sample_size, values.shape[1]))
+        packed[self.sample_ids, self.positions] = values
+        transformed = torch.bmm(packed, matrices)
+        return transformed[self.sample_ids, self.positions]
 
 
 def build_spatial_embedding_batches(level, batch_size=1024, *, rng=None):
     """Build one randomized independent-set partition across samples."""
 
-    sample_batches = [
-        _sample_spatial_embedding_batches(level, sample, batch_size, rng) for sample in level.sample_names
-    ]
-    return _combine_spatial_embedding_batches(sample_batches)
+    rng = np.random if rng is None else rng
+    sample_batches = []
+    for sample in level.sample_names:
+        sample_rows = level.sample_axis.indices(sample)
+        sample_adjacency = level.adjacency[sample_rows][:, sample_rows]
+        sample_indices = level.sample_indices[sample]
+        sample_batches.append(
+            [
+                sample_indices.index_select(0, local_indices)
+                for local_indices in _independent_set_batches(
+                    sample_adjacency,
+                    batch_size=batch_size,
+                    device=level.context["device"],
+                    rng=rng,
+                )
+            ],
+        )
+
+    combined_batches = []
+    for round_index in range(max(map(len, sample_batches), default=0)):
+        chunks = [batches[round_index] for batches in sample_batches if round_index < len(batches)]
+        sample_ids = [
+            torch.full_like(batches[round_index], sample_index)
+            for sample_index, batches in enumerate(sample_batches)
+            if round_index < len(batches)
+        ]
+        positions = [torch.arange(len(chunk), device=chunk.device) for chunk in chunks]
+        combined_batches.append(
+            SpatialEmbeddingBatch(
+                indices=torch.cat(chunks),
+                sample_ids=torch.cat(sample_ids),
+                positions=torch.cat(positions),
+                max_sample_size=max(map(len, chunks)),
+            ),
+        )
+    return combined_batches

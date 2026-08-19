@@ -53,7 +53,6 @@ def _run_single(
     num_genes: int,
     latent_dim: int,
     spatial_affinity_epochs: int,
-    nmf_variant: str,
     embedding_mini_iterations: int,
     report_nll: bool,
     random_state: int,
@@ -62,7 +61,7 @@ def _run_single(
 
     sys.path.insert(0, str(repo_root))
     from popari.model import Popari
-    from popari.optim.embedding import estimate_weight_wonbr, estimate_weights_nonspatial
+    from popari.optim.embedding import estimate_weights_nonspatial
     from popari.train import Trainer
 
     if device == "auto":
@@ -116,30 +115,10 @@ def _run_single(
 
         def update_nmf_embeddings(trainer):
             level = trainer.training_level
-            if nmf_variant == "sequential":
-                losses = []
-                for sample_index, sample in enumerate(level.sample_names):
-                    indices = level.sample_indices[sample]
-                    loss, embedding = estimate_weight_wonbr(
-                        level,
-                        level.Ys[sample_index].to(level.context["device"]),
-                        level.metagenes,
-                        level.embeddings[indices],
-                        level.sigma_yxs[sample_index],
-                        level.prior_x_modes[sample_index],
-                        level.prior_xs[sample_index],
-                        n_epochs=embedding_mini_iterations,
-                    )
-                    level.embeddings.index_copy_(0, indices, embedding)
-                    losses.append(loss)
-                return float(np.mean(losses))
-
-            check_frequency = int(nmf_variant.rsplit("-", 1)[1])
             loss, embeddings = estimate_weights_nonspatial(
                 level,
                 level.metagenes,
                 n_epochs=embedding_mini_iterations,
-                check_frequency=check_frequency,
             )
             level.embeddings.copy_(embeddings)
             return loss
@@ -233,7 +212,6 @@ def _run_single(
         "num_genes": num_genes,
         "K": latent_dim,
         "spatial_affinity_epochs": spatial_affinity_epochs,
-        "nmf_variant": nmf_variant,
         "embedding_mini_iterations": embedding_mini_iterations,
         "report_nll": report_nll,
         "random_state": random_state,
@@ -282,8 +260,6 @@ def _run_subprocess(script_path: Path, repo_root: Path, args):
             str(args.K),
             "--spatial-affinity-epochs",
             str(args.spatial_affinity_epochs),
-            "--nmf-variant",
-            args.nmf_variant,
             "--embedding-mini-iterations",
             str(args.embedding_mini_iterations),
             *(["--report-nll"] if args.report_nll else []),
@@ -346,47 +322,11 @@ def main():
     parser.add_argument("--num-genes", type=int, default=50)
     parser.add_argument("--K", type=int, default=10)
     parser.add_argument("--spatial-affinity-epochs", type=int, default=200)
-    parser.add_argument(
-        "--nmf-variant",
-        choices=["all", "sequential", "batched-1", "batched-5", "batched-10", "batched-25"],
-        default="batched-10",
-    )
     parser.add_argument("--embedding-mini-iterations", type=int, default=100)
     parser.add_argument("--report-nll", action="store_true")
     parser.add_argument("--random-state", type=int, default=0)
     parser.add_argument("--single-run", action="store_true")
     args = parser.parse_args()
-
-    if args.nmf_variant == "all":
-        if args.single_run or not args.component.startswith("nmf-"):
-            raise ValueError("--nmf-variant=all requires a non-single NMF component benchmark.")
-        variants = ["sequential", "batched-1", "batched-5", "batched-10", "batched-25"]
-        results = {}
-        for variant in variants:
-            args.nmf_variant = variant
-            results[variant] = _run_subprocess(
-                script_path=Path(__file__).resolve(),
-                repo_root=args.repo_root,
-                args=args,
-            )
-        baseline_seconds = results["sequential"]["median_seconds"]
-        baseline_nll = results["sequential"]["median_nll"]
-        print(
-            json.dumps(
-                {
-                    "variants": results,
-                    "speedup_vs_sequential": {
-                        variant: baseline_seconds / result["median_seconds"] for variant, result in results.items()
-                    },
-                    "relative_nll_gap": {
-                        variant: (result["median_nll"] - baseline_nll) / max(abs(baseline_nll), 1)
-                        for variant, result in results.items()
-                    },
-                },
-                indent=2,
-            ),
-        )
-        return
 
     if args.single_run:
         _run_single(
@@ -401,7 +341,6 @@ def main():
             args.num_genes,
             args.K,
             args.spatial_affinity_epochs,
-            args.nmf_variant,
             args.embedding_mini_iterations,
             args.report_nll,
             args.random_state,
