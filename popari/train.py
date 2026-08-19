@@ -9,7 +9,7 @@ from tqdm.auto import trange
 
 from popari._sparse import convert_numpy_to_pytorch_sparse_coo
 from popari.model import Popari
-from popari.optim.embedding import estimate_weight_wnbr, estimate_weight_wonbr
+from popari.optim.embedding import estimate_weight_wnbr, estimate_weights_nonspatial
 from popari.optim.metagene import estimate_metagenes
 from popari.optim.spatial_affinity import estimate_spatial_affinities
 from popari.schema import BIN_ASSIGNMENTS_KEY
@@ -118,6 +118,17 @@ class Trainer:
         if self.verbose >= 2:
             logger.info("Updating embeddings")
 
+        if not use_neighbors:
+            loss, embeddings = estimate_weights_nonspatial(
+                level,
+                level.metagenes,
+                n_epochs=level.embedding_mini_iterations,
+            )
+            with torch.no_grad():
+                level.embeddings.copy_(embeddings)
+            level.mark_dirty()
+            return {"embedding_loss": loss}
+
         losses = []
         global_embedding = level.embeddings
         global_normalized = global_embedding / torch.linalg.norm(global_embedding, dim=1, ord=1, keepdim=True)
@@ -131,10 +142,7 @@ class Trainer:
                 level.prior_x_modes[sample_index],
                 level.prior_xs[sample_index],
             )
-            if use_neighbors:
-                loss, embedding = estimate_weight_wnbr(*arguments, sample, global_normalized)
-            else:
-                loss, embedding = estimate_weight_wonbr(*arguments)
+            loss, embedding = estimate_weight_wnbr(*arguments, sample, global_normalized)
 
             level.set_embedding(sample, embedding)
             normalized = embedding / torch.linalg.norm(embedding, dim=1, ord=1, keepdim=True)

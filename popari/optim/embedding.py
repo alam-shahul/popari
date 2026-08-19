@@ -142,6 +142,89 @@ def estimate_weight_wonbr(
 
 
 @torch.no_grad()
+def estimate_weights_nonspatial(
+    level,
+    M,
+    X=None,
+    *,
+    n_epochs=None,
+    tol=1e-6,
+    check_frequency=10,
+):
+    """Estimate all sample embeddings in one projected-gradient loop."""
+
+    if n_epochs is None:
+        n_epochs = level.embedding_mini_iterations
+    if n_epochs <= 0:
+        raise ValueError("n_epochs must be positive.")
+    if check_frequency <= 0:
+        raise ValueError("check_frequency must be positive.")
+
+    X = level.embeddings.clone() if X is None else X.clone()
+    M = M.to(level.context["device"])
+    gram = M.T @ M
+    step_size = 1 / torch.linalg.eigvalsh(gram).max().item()
+    linear = torch.empty_like(X)
+    prior_gradient = torch.zeros_like(X)
+    sample_codes = torch.empty(X.shape[0], dtype=torch.long, device=X.device)
+
+    for sample_index, sample in enumerate(level.sample_names):
+        indices = level.sample_indices[sample]
+        expression = level.Ys[sample_index].to(level.context["device"])
+        linear.index_copy_(0, indices, expression @ M)
+        sample_codes.index_fill_(0, indices, sample_index)
+        prior_mode = level.prior_x_modes[sample_index]
+        if prior_mode == "exponential shared fixed":
+            prior = level.prior_xs[sample_index][0].to(X.device)
+            penalty = level.sigma_yxs[sample_index].square() * prior
+            prior_gradient.index_copy_(0, indices, penalty.expand(len(indices), -1))
+        elif prior_mode is not None:
+            raise NotImplementedError(f"Unsupported embedding prior: {prior_mode!r}")
+
+    active_samples = torch.ones(len(level.sample_names), dtype=torch.bool, device=X.device)
+    progress_bar = trange(
+        n_epochs,
+        desc="Batched embedding optimization",
+        leave=False,
+        disable=level.verbose < 2,
+        dynamic_ncols=True,
+        mininterval=1,
+    )
+    for epoch in progress_bar:
+        previous = X
+        updated = torch.clamp(X - step_size * (X @ gram - linear + prior_gradient), min=1e-10)
+        active_cells = active_samples[sample_codes]
+        X = torch.where(active_cells[:, None], updated, X)
+
+        if (epoch + 1) % check_frequency == 0 or epoch + 1 == n_epochs:
+            relative_change = torch.abs((X - previous) / torch.linalg.norm(X, dim=1, ord=1, keepdim=True)).amax(1)
+            sample_change = torch.zeros(len(level.sample_names), dtype=X.dtype, device=X.device)
+            sample_change.scatter_reduce_(0, sample_codes, relative_change, reduce="amax", include_self=False)
+            active_samples &= sample_change >= tol
+            progress_bar.set_postfix(delta=f"{sample_change.max().item():.1e}")
+            if not active_samples.any().item():
+                break
+    progress_bar.close()
+
+    losses = []
+    for sample_index, sample in enumerate(level.sample_names):
+        indices = level.sample_indices[sample]
+        sigma_squared = level.sigma_yxs[sample_index].square()
+        expression = level.Ys[sample_index].to(level.context["device"])
+        losses.append(
+            _embedding_loss(
+                X[indices],
+                gram / sigma_squared,
+                linear[indices] / sigma_squared,
+                expression.square().sum() / sigma_squared,
+                level.prior_x_modes[sample_index],
+                tuple(value.to(X.device) for value in level.prior_xs[sample_index]),
+            ),
+        )
+    return torch.stack(losses).mean().item(), X
+
+
+@torch.no_grad()
 def estimate_weight_wnbr(
     level,
     Y,

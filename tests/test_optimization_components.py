@@ -4,7 +4,12 @@ import numpy as np
 import pytest
 import torch
 
-from popari.optim.embedding import _embedding_loss, estimate_weight_wnbr, estimate_weight_wonbr
+from popari.optim.embedding import (
+    _embedding_loss,
+    estimate_weight_wnbr,
+    estimate_weight_wonbr,
+    estimate_weights_nonspatial,
+)
 from popari.optim.metagene import _metagene_loss, estimate_metagenes
 from popari.optim.simplex_integral import integrate_of_exponential_over_simplex
 from popari.optim.spatial_affinity import _spatial_affinity_loss, _spatial_affinity_losses, estimate_spatial_affinities
@@ -640,6 +645,129 @@ def test_update_embeddings_without_neighbors_changes_values(shared_model_factory
         assert not torch.allclose(before[sample], after)
         assert torch.all(after >= 0)
         assert torch.isfinite(after).all()
+
+
+def test_batched_nonspatial_embeddings_match_sequential_fixed_steps(shared_model_factory):
+    model = shared_model_factory(embedding_mini_iterations=20)
+    level = model.hierarchy[-1]
+    level._recompute_observation_noise()
+    initial = level.embeddings.detach().clone()
+    expected = initial.clone()
+    for sample_index, sample in enumerate(level.sample_names):
+        indices = level.sample_indices[sample]
+        _, embedding = estimate_weight_wonbr(
+            level,
+            level.Ys[sample_index].to(level.context["device"]),
+            level.metagenes,
+            initial[indices],
+            level.sigma_yxs[sample_index],
+            level.prior_x_modes[sample_index],
+            level.prior_xs[sample_index],
+            n_epochs=20,
+            tol=-1,
+        )
+        expected.index_copy_(0, indices, embedding)
+
+    loss, actual = estimate_weights_nonspatial(
+        level,
+        level.metagenes,
+        initial,
+        n_epochs=20,
+        tol=-1,
+        check_frequency=1,
+    )
+
+    torch.testing.assert_close(actual, expected, rtol=1e-8, atol=1e-10)
+    expected_loss = torch.stack(
+        [
+            _embedding_objective(level, sample_index, expected[level.sample_indices[sample]], use_neighbors=False)
+            for sample_index, sample in enumerate(level.sample_names)
+        ],
+    ).mean()
+    assert loss == pytest.approx(expected_loss.item(), rel=1e-8, abs=1e-10)
+
+
+def test_batched_nonspatial_embeddings_honor_epoch_limit(shared_model_factory):
+    model = shared_model_factory(embedding_mini_iterations=1)
+    level = model.hierarchy[-1]
+    level._recompute_observation_noise()
+    initial = level.embeddings.detach().clone()
+
+    _, one_step = estimate_weights_nonspatial(level, level.metagenes, initial, tol=-1, check_frequency=1)
+    _, two_steps = estimate_weights_nonspatial(
+        level,
+        level.metagenes,
+        initial,
+        n_epochs=2,
+        tol=-1,
+        check_frequency=1,
+    )
+
+    assert not torch.allclose(one_step, two_steps)
+
+
+def test_batched_nonspatial_embeddings_support_exponential_priors(shared_model_factory):
+    model = shared_model_factory(
+        embedding_mini_iterations=5,
+        prior_x_modes=["exponential shared fixed"] * 4,
+    )
+    level = model.hierarchy[-1]
+    level._recompute_observation_noise()
+
+    loss, embeddings = estimate_weights_nonspatial(
+        level,
+        level.metagenes,
+        n_epochs=5,
+        tol=-1,
+        check_frequency=1,
+    )
+
+    assert np.isfinite(loss)
+    assert torch.isfinite(embeddings).all()
+    assert torch.all(embeddings >= 0)
+
+
+def test_batched_nonspatial_convergence_matches_sequential_objective(shared_model_factory):
+    model = shared_model_factory(embedding_mini_iterations=100)
+    level = model.hierarchy[-1]
+    level._recompute_observation_noise()
+    initial = level.embeddings.detach().clone()
+    sequential = initial.clone()
+    for sample_index, sample in enumerate(level.sample_names):
+        indices = level.sample_indices[sample]
+        _, embedding = estimate_weight_wonbr(
+            level,
+            level.Ys[sample_index].to(level.context["device"]),
+            level.metagenes,
+            initial[indices],
+            level.sigma_yxs[sample_index],
+            level.prior_x_modes[sample_index],
+            level.prior_xs[sample_index],
+            n_epochs=100,
+        )
+        sequential.index_copy_(0, indices, embedding)
+
+    batched_loss, batched = estimate_weights_nonspatial(
+        level,
+        level.metagenes,
+        initial,
+        n_epochs=100,
+        check_frequency=10,
+    )
+    sequential_loss = torch.stack(
+        [
+            _embedding_objective(
+                level,
+                sample_index,
+                sequential[level.sample_indices[sample]],
+                use_neighbors=False,
+            )
+            for sample_index, sample in enumerate(level.sample_names)
+        ],
+    ).mean()
+
+    assert batched_loss <= sequential_loss.item() * (1 + 1e-8)
+    assert torch.isfinite(batched).all()
 
 
 def test_direct_estimate_weight_wnbr_reduces_loss(shared_model_factory):
