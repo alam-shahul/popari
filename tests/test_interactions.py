@@ -5,6 +5,8 @@ import pytest
 from scipy.sparse import block_diag, csr_matrix
 
 from popari.analysis import (
+    compute_category_colocalization_quotients,
+    compute_category_compartmentalization,
     compute_category_edge_rates,
     compute_cell_average_interaction,
     compute_differential_edge_interactions,
@@ -12,10 +14,12 @@ from popari.analysis import (
     compute_metagene_pair_interaction,
     compute_pair_edge_classification_scores,
     compute_posthoc_colocalization,
+    compute_sample_matrix_score_distances,
     compute_spatial_colocalization,
     compute_spatial_edge_energy_scores,
     frequency_weighted_interaction_matrix,
     match_categories_to_factors,
+    permutation_test_sample_matrix_score_associations,
     summarize_matrix_correlations,
 )
 
@@ -379,6 +383,126 @@ def test_compute_posthoc_colocalization_computes_all_reviewer_baselines():
         matrix = dataset.uns[output_key][dataset.popari.name]
         assert matrix.shape == (2, 2)
         assert np.isfinite(matrix).all()
+
+
+def _compartment_dataset(adjacency):
+    dataset = ad.AnnData(X=np.ones((4, 1)))
+    dataset.obs["batch"] = pd.Categorical(["sample"] * 4)
+    dataset.obs["cell_type"] = pd.Categorical(["Malignant", "Malignant", "Fibroblast", "Fibroblast"])
+    dataset.obsp["adjacency_matrix"] = csr_matrix(adjacency)
+    return dataset
+
+
+def test_category_colocalization_quotients_are_directed_and_symmetrize_the_graph():
+    dataset = _compartment_dataset(
+        [
+            [0, 1, 1, 0],
+            [0, 0, 0, 0],
+            [0, 0, 0, 1],
+            [0, 0, 0, 0],
+        ],
+    )
+    result = compute_category_colocalization_quotients(
+        dataset,
+        [("Malignant", "Fibroblast"), ("Fibroblast", "Malignant")],
+        category_key="cell_type",
+    )
+    np.testing.assert_allclose(result["clq"], [0.75, 0.75])
+
+
+def test_category_colocalization_quotients_handle_same_and_missing_categories():
+    dataset = _compartment_dataset(np.zeros((4, 4)))
+    result = compute_category_colocalization_quotients(
+        dataset,
+        [("Malignant", "Malignant"), ("Missing", "Malignant")],
+        category_key="cell_type",
+    )
+    assert result.loc[0, "clq"] == 0
+    assert np.isnan(result.loc[1, "clq"])
+
+
+def test_category_compartmentalization_is_higher_for_segregated_graphs():
+    segregated = _compartment_dataset(
+        [[0, 1, 0, 0], [1, 0, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0]],
+    )
+    mixed = _compartment_dataset(
+        [[0, 0, 1, 0], [0, 0, 0, 1], [1, 0, 0, 0], [0, 1, 0, 0]],
+    )
+    segregated_score = compute_category_compartmentalization(
+        segregated,
+        "Malignant",
+        "Fibroblast",
+        category_key="cell_type",
+    ).loc[0, "compartmentalization_score"]
+    mixed_score = compute_category_compartmentalization(
+        mixed,
+        "Malignant",
+        "Fibroblast",
+        category_key="cell_type",
+    ).loc[0, "compartmentalization_score"]
+    assert segregated_score > mixed_score
+
+
+def test_sample_matrix_score_distances_align_samples_and_emit_unique_pairs():
+    matrices = {
+        "a": np.array([[0.0, 1.0], [2.0, 3.0]]),
+        "b": np.array([[0.0, 2.0], [4.0, 6.0]]),
+        "c": np.array([[3.0, 2.0], [1.0, 0.0]]),
+    }
+    result = compute_sample_matrix_score_distances(
+        matrices,
+        {"c": 4.0, "a": 1.0, "b": 2.0},
+        metric="euclidean",
+    )
+    assert len(result) == 3
+    assert set(zip(result["first_sample"], result["second_sample"], strict=True)) == {
+        ("a", "b"),
+        ("a", "c"),
+        ("b", "c"),
+    }
+    assert result.query("first_sample == 'a' and second_sample == 'b'")["score_difference"].item() == 1
+
+
+def test_sample_matrix_score_distances_reject_misaligned_samples():
+    with pytest.raises(ValueError, match="same samples"):
+        compute_sample_matrix_score_distances({"a": np.eye(2)}, {"b": 1.0})
+
+
+def test_sample_matrix_score_permutation_test_detects_primary_advantage_reproducibly():
+    scores = {f"sample_{index}": float(index) for index in range(8)}
+    primary = {sample: np.array([[score, 0.0], [0.0, 1.0]]) for sample, score in scores.items()}
+    comparator = {sample: np.array([[float(index % 2), 0.0], [0.0, 1.0]]) for index, sample in enumerate(scores)}
+    kwargs = dict(
+        matrices_by_estimator={"primary": primary, "comparator": comparator},
+        scores=scores,
+        primary_estimator="primary",
+        metric="euclidean",
+        num_permutations=199,
+        random_state=4,
+    )
+    first = permutation_test_sample_matrix_score_associations(**kwargs)
+    second = permutation_test_sample_matrix_score_associations(**kwargs)
+    pd.testing.assert_frame_equal(first, second)
+    assert first.loc[0, "spearman_rho_difference"] > 0
+    assert 0 < first.loc[0, "permutation_pvalue"] <= 1
+
+
+def test_sample_matrix_score_permutation_test_validates_arguments():
+    matrices = {"a": {f"sample_{index}": np.eye(2) * index for index in range(3)}}
+    scores = {f"sample_{index}": float(index) for index in range(3)}
+    with pytest.raises(KeyError, match="primary_estimator"):
+        permutation_test_sample_matrix_score_associations(
+            matrices,
+            scores,
+            primary_estimator="missing",
+        )
+    with pytest.raises(ValueError, match="positive"):
+        permutation_test_sample_matrix_score_associations(
+            matrices,
+            scores,
+            primary_estimator="a",
+            num_permutations=0,
+        )
 
 
 def test_match_categories_to_factors_uses_mean_factor_activity():

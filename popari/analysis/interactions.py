@@ -9,10 +9,13 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from scipy.optimize import linear_sum_assignment
+from scipy.spatial.distance import pdist, squareform
+from scipy.stats import rankdata
 from sklearn.metrics import average_precision_score, roc_auc_score
 
 from popari._sample_axis import SampleAxis
 from popari.analysis.metrics import compute_empirical_correlations
+from popari.schema import _validate_spatial_graph
 
 SPATIAL_COLOCALIZATION_OUTPUTS = {
     "empirical": "empirical_correlation",
@@ -20,6 +23,229 @@ SPATIAL_COLOCALIZATION_OUTPUTS = {
     "cosine": "cosine_similarity",
     "hotspot": "hotspot_local_correlation",
 }
+
+
+def compute_category_colocalization_quotients(
+    dataset,
+    category_pairs,
+    *,
+    category_key: str,
+    neighbor_key: str = "adjacency_matrix",
+    edge_pseudocount: float = 0.0,
+) -> pd.DataFrame:
+    """Compute abundance-corrected directed category colocalization
+    quotients."""
+
+    if edge_pseudocount < 0:
+        raise ValueError("edge_pseudocount must be nonnegative.")
+    if category_key not in dataset.obs:
+        raise KeyError(f"Missing category labels `obs[{category_key!r}]`.")
+    pairs = [tuple(pair) for pair in category_pairs]
+    if not pairs or any(len(pair) != 2 for pair in pairs):
+        raise ValueError("category_pairs must contain one or more category pairs.")
+
+    sample_axis = _sample_axis(dataset)
+    _validate_spatial_graph(dataset, sample_axis, adjacency_key=neighbor_key)
+    labels = dataset.obs[category_key].astype(str).to_numpy()
+    records = []
+    for sample in sample_axis.names:
+        indices = sample_axis.indices(sample)
+        graph = dataset.obsp[neighbor_key][indices][:, indices].tocsr().copy()
+        graph.setdiag(0)
+        graph.eliminate_zeros()
+        graph = graph.maximum(graph.T)
+        sample_labels = labels[indices]
+        num_cells = len(indices)
+        for source_category, target_category in pairs:
+            source_mask = sample_labels == str(source_category)
+            target_mask = sample_labels == str(target_category)
+            num_source = int(source_mask.sum())
+            num_target = int(target_mask.sum())
+            available_targets = num_target - int(source_category == target_category)
+            expected_rate = available_targets / (num_cells - 1) if num_cells > 1 else np.nan
+            if num_source == 0 or available_targets <= 0 or expected_rate <= 0:
+                quotient = np.nan
+            else:
+                observed_edges = float(graph[source_mask][:, target_mask].sum())
+                observed_rate = (observed_edges + edge_pseudocount) / num_source
+                quotient = observed_rate / expected_rate
+            records.append(
+                {
+                    "sample": sample,
+                    "source_category": str(source_category),
+                    "target_category": str(target_category),
+                    "clq": quotient,
+                },
+            )
+    return pd.DataFrame.from_records(records)
+
+
+def compute_category_compartmentalization(
+    dataset,
+    first_category,
+    second_category,
+    *,
+    category_key: str,
+    neighbor_key: str = "adjacency_matrix",
+    edge_pseudocount: float = 0.5,
+) -> pd.DataFrame:
+    """Contrast within-category and cross-category colocalization per sample."""
+
+    if first_category == second_category:
+        raise ValueError("first_category and second_category must differ.")
+    pairs = [
+        (first_category, first_category),
+        (second_category, second_category),
+        (first_category, second_category),
+        (second_category, first_category),
+    ]
+    quotients = compute_category_colocalization_quotients(
+        dataset,
+        pairs,
+        category_key=category_key,
+        neighbor_key=neighbor_key,
+        edge_pseudocount=edge_pseudocount,
+    )
+    wide = quotients.pivot(index="sample", columns=["source_category", "target_category"], values="clq")
+    columns = {
+        pairs[0]: "first_first_clq",
+        pairs[1]: "second_second_clq",
+        pairs[2]: "first_second_clq",
+        pairs[3]: "second_first_clq",
+    }
+    result = pd.DataFrame(index=wide.index)
+    for pair, name in columns.items():
+        result[name] = wide[(str(pair[0]), str(pair[1]))]
+    within = np.log2(result[["first_first_clq", "second_second_clq"]]).mean(axis=1)
+    cross = np.log2(result[["first_second_clq", "second_first_clq"]]).mean(axis=1)
+    result["compartmentalization_score"] = within - cross
+    return result.reset_index()
+
+
+def compute_sample_matrix_score_distances(
+    matrices: Mapping[str, np.ndarray],
+    scores: Mapping[str, float] | pd.Series,
+    *,
+    metric: str = "correlation",
+) -> pd.DataFrame:
+    """Pair sample-matrix distances with absolute differences in a sample
+    score."""
+
+    scores = pd.Series(scores, dtype=float)
+    matrix_names = list(matrices)
+    if set(matrix_names) != set(scores.index):
+        raise ValueError("matrices and scores must contain exactly the same samples.")
+    shapes = {np.asarray(matrix).shape for matrix in matrices.values()}
+    if len(shapes) != 1:
+        raise ValueError("All sample matrices must have the same shape.")
+    finite_names = [name for name in matrix_names if np.isfinite(scores[name])]
+    if len(finite_names) < 2:
+        raise ValueError("At least two samples must have finite scores.")
+    flattened = np.stack([np.asarray(matrices[name], dtype=float).ravel() for name in finite_names])
+    distances = squareform(pdist(flattened, metric=metric))
+    records = []
+    for first_index, first_sample in enumerate(finite_names):
+        for second_index in range(first_index + 1, len(finite_names)):
+            second_sample = finite_names[second_index]
+            records.append(
+                {
+                    "first_sample": first_sample,
+                    "second_sample": second_sample,
+                    "matrix_distance": distances[first_index, second_index],
+                    "score_difference": abs(scores[first_sample] - scores[second_sample]),
+                },
+            )
+    return pd.DataFrame.from_records(records)
+
+
+def permutation_test_sample_matrix_score_associations(
+    matrices_by_estimator: Mapping[str, Mapping[str, np.ndarray]],
+    scores: Mapping[str, float] | pd.Series,
+    *,
+    primary_estimator: str,
+    metric: str = "correlation",
+    num_permutations: int = 10_000,
+    random_state: int | None = 0,
+) -> pd.DataFrame:
+    """Test whether one estimator associates with sample scores better than
+    others.
+
+    Sample labels on ``scores`` are permuted, preserving the dependence among
+    the pairwise distances used in each Spearman correlation. The same
+    permutation is used for every estimator, yielding a paired one-sided test
+    of the primary estimator's correlation advantage.
+
+    """
+
+    if primary_estimator not in matrices_by_estimator:
+        raise KeyError(f"Unknown primary_estimator: {primary_estimator!r}.")
+    if num_permutations < 1:
+        raise ValueError("num_permutations must be positive.")
+    scores = pd.Series(scores, dtype=float)
+    scores = scores[np.isfinite(scores)]
+    if len(scores) < 3:
+        raise ValueError("At least three samples must have finite scores.")
+
+    pair_tables = {}
+    expected_pairs = None
+    for estimator, matrices in matrices_by_estimator.items():
+        selected_matrices = {sample: matrices[sample] for sample in scores.index if sample in matrices}
+        pairs = compute_sample_matrix_score_distances(selected_matrices, scores, metric=metric)
+        pair_index = list(zip(pairs["first_sample"], pairs["second_sample"], strict=True))
+        if expected_pairs is None:
+            expected_pairs = pair_index
+        elif pair_index != expected_pairs:
+            raise ValueError("All estimators must produce the same ordered sample pairs.")
+        pair_tables[estimator] = pairs
+
+    sample_to_index = {sample: index for index, sample in enumerate(scores.index)}
+    first_indices = np.array([sample_to_index[first] for first, _ in expected_pairs])
+    second_indices = np.array([sample_to_index[second] for _, second in expected_pairs])
+    score_values = scores.to_numpy()
+    observed_score_differences = np.abs(score_values[first_indices] - score_values[second_indices])
+    distance_ranks = np.stack(
+        [rankdata(table["matrix_distance"]) for table in pair_tables.values()],
+    )
+    distance_ranks -= distance_ranks.mean(axis=1, keepdims=True)
+    distance_ranks /= np.linalg.norm(distance_ranks, axis=1, keepdims=True)
+
+    observed_ranks = rankdata(observed_score_differences)
+    observed_ranks -= observed_ranks.mean()
+    observed_ranks /= np.linalg.norm(observed_ranks)
+    observed_values = distance_ranks @ observed_ranks
+    observed = dict(zip(pair_tables, observed_values, strict=True))
+
+    rng = np.random.default_rng(random_state)
+    null_correlations = {estimator: np.empty(num_permutations) for estimator in pair_tables}
+    for permutation in range(num_permutations):
+        permuted_scores = rng.permutation(score_values)
+        differences = np.abs(permuted_scores[first_indices] - permuted_scores[second_indices])
+        difference_ranks = rankdata(differences)
+        difference_ranks -= difference_ranks.mean()
+        difference_ranks /= np.linalg.norm(difference_ranks)
+        correlations = distance_ranks @ difference_ranks
+        for estimator, correlation in zip(pair_tables, correlations, strict=True):
+            null_correlations[estimator][permutation] = correlation
+
+    records = []
+    for comparator in pair_tables:
+        if comparator == primary_estimator:
+            continue
+        observed_difference = observed[primary_estimator] - observed[comparator]
+        null_differences = null_correlations[primary_estimator] - null_correlations[comparator]
+        pvalue = (1 + np.count_nonzero(null_differences >= observed_difference)) / (num_permutations + 1)
+        records.append(
+            {
+                "primary_estimator": primary_estimator,
+                "comparator": comparator,
+                "primary_spearman_rho": observed[primary_estimator],
+                "comparator_spearman_rho": observed[comparator],
+                "spearman_rho_difference": observed_difference,
+                "permutation_pvalue": pvalue,
+                "num_permutations": num_permutations,
+            },
+        )
+    return pd.DataFrame.from_records(records)
 
 
 @dataclass(frozen=True)
@@ -951,6 +1177,10 @@ __all__ = [
     compute_spatial_edge_energy_scores.__name__,
     compute_spatial_colocalization.__name__,
     compute_posthoc_colocalization.__name__,
+    compute_category_colocalization_quotients.__name__,
+    compute_category_compartmentalization.__name__,
+    compute_sample_matrix_score_distances.__name__,
+    permutation_test_sample_matrix_score_associations.__name__,
     frequency_weighted_interaction_matrix.__name__,
     summarize_matrix_correlations.__name__,
     compute_cell_average_interaction.__name__,
