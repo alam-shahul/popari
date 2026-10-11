@@ -42,10 +42,10 @@ def test_propagate_ground_truth_across_multiple_levels():
     fine = simulation_dataset("replicate", [[1.0], [3.0], [5.0]], [[2.0], [4.0]])
     middle = simulation_dataset("replicate_level_1", [[-1.0], [-1.0]], [[-1.0], [-1.0]])
     coarse = simulation_dataset("replicate_level_2", [[-1.0]], [[-1.0], [-1.0]])
-    middle.obsm["bin_assignments_replicate_level_1"] = np.array([[0.5, 0.5, 0.0], [0.0, 0.0, 1.0]])
-    coarse.obsm["bin_assignments_replicate_level_2"] = np.array([[0.25, 0.75]])
+    middle.obsm["bin_assignments"] = np.array([[0.5, 0.5, 0.0], [0.0, 0.0, 1.0]])
+    coarse.obsm["bin_assignments"] = np.array([[0.25, 0.75]])
 
-    propagate_ground_truth({0: (fine,), 1: (middle,), 2: (coarse,)})
+    propagate_ground_truth({0: fine, 1: middle, 2: coarse})
 
     np.testing.assert_allclose(middle.simulation.ground_truth_X, [[2.0], [5.0]])
     np.testing.assert_allclose(coarse.simulation.ground_truth_X, [[4.25]])
@@ -56,26 +56,27 @@ def test_propagate_ground_truth_across_multiple_levels():
 def test_propagate_ground_truth_is_noop_for_flat_results():
     dataset = ad.AnnData(X=np.ones((2, 2)))
 
-    propagate_ground_truth({0: (dataset,)})
+    propagate_ground_truth({0: dataset})
 
     assert "ground_truth_X" not in dataset.obsm
     assert "ground_truth_M" not in dataset.uns
 
 
-def test_propagate_ground_truth_rejects_mismatched_levels():
-    fine = simulation_dataset("replicate", [[1.0]], [[1.0]])
+def test_propagate_ground_truth_rejects_malformed_assignments():
+    fine = simulation_dataset("replicate", [[1.0], [2.0]], [[1.0]])
     coarse = simulation_dataset("replicate_level_1", [[1.0]], [[1.0]])
+    coarse.obsm["bin_assignments"] = np.ones((1, 1))
 
-    with pytest.raises(ValueError, match="same number of datasets"):
-        propagate_ground_truth({0: (fine, fine.copy()), 1: (coarse,)})
+    with pytest.raises(ValueError, match=r"expected \(1, 2\)"):
+        propagate_ground_truth({0: fine, 1: coarse})
 
 
 def test_propagate_ground_truth_requires_canonical_assignment_key():
     fine = simulation_dataset("replicate", [[1.0]], [[1.0]])
     coarse = simulation_dataset("replicate_level_1", [[1.0]], [[1.0]])
 
-    with pytest.raises(KeyError, match="bin_assignments_replicate_level_1"):
-        propagate_ground_truth({0: (fine,), 1: (coarse,)})
+    with pytest.raises(KeyError, match="bin_assignments"):
+        propagate_ground_truth({0: fine, 1: coarse})
 
 
 def test_evaluation_cache_marks_matching_runs_computed(tmp_path):

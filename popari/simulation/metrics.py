@@ -14,6 +14,8 @@ from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist, pdist, squareform
 from scipy.stats import pearsonr, spearmanr, wasserstein_distance
 
+from popari.schema import BIN_ASSIGNMENTS_KEY
+
 SCALING_FACTOR = int(1e4)
 EVALUATION_COLUMNS = [
     "run_id",
@@ -129,24 +131,39 @@ def all_pairs_spatial_wasserstein(
     return np.array(list(results)).reshape((num_truth, num_pred))
 
 
+def _match_spatial_wasserstein(spatial_wasserstein: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return learned-factor indices and distances for a minimum-cost
+    matching."""
+
+    spatial_wasserstein = np.asarray(spatial_wasserstein)
+    truth_indices, learned_indices = linear_sum_assignment(spatial_wasserstein)
+    if not np.array_equal(truth_indices, np.arange(spatial_wasserstein.shape[0])):
+        raise ValueError("Spatial matching does not cover every ground-truth factor.")
+    return learned_indices, spatial_wasserstein[truth_indices, learned_indices]
+
+
 def propagate_ground_truth(
-    hierarchy: Mapping[int, Sequence[ad.AnnData]],
+    hierarchy: Mapping[int, ad.AnnData],
 ) -> None:
     """Propagate ground-truth embeddings/metagenes through hierarchy levels."""
 
     levels = sorted(hierarchy)
     for fine_level, coarse_level in zip(levels, levels[1:]):
-        fine_datasets = hierarchy[fine_level]
-        coarse_datasets = hierarchy[coarse_level]
-        if len(fine_datasets) != len(coarse_datasets):
-            raise ValueError("Adjacent hierarchy levels must contain the same number of datasets.")
-
-        for fine_dataset, coarse_dataset in zip(fine_datasets, coarse_datasets):
-            assignment_key = f"bin_assignments_{coarse_dataset.popari.name}"
-            coarse_dataset.simulation.ground_truth_X = (
-                coarse_dataset.obsm[assignment_key] @ fine_dataset.simulation.ground_truth_X
+        fine_dataset = hierarchy[fine_level]
+        coarse_dataset = hierarchy[coarse_level]
+        if BIN_ASSIGNMENTS_KEY not in coarse_dataset.obsm:
+            raise KeyError(
+                f"Hierarchy level {coarse_level} is missing obsm[{BIN_ASSIGNMENTS_KEY!r}].",
             )
-            coarse_dataset.simulation.ground_truth_M = fine_dataset.simulation.ground_truth_M.copy()
+        assignments = coarse_dataset.obsm[BIN_ASSIGNMENTS_KEY]
+        expected_shape = (coarse_dataset.n_obs, fine_dataset.n_obs)
+        if assignments.shape != expected_shape:
+            raise ValueError(
+                f"Hierarchy level {coarse_level} bin assignments have shape {assignments.shape}; "
+                f"expected {expected_shape}.",
+            )
+        coarse_dataset.simulation.ground_truth_X = assignments @ fine_dataset.simulation.ground_truth_X
+        coarse_dataset.simulation.ground_truth_M = fine_dataset.simulation.ground_truth_M.copy()
 
 
 def evaluate_ground_truth(
@@ -178,6 +195,9 @@ def evaluate_ground_truth(
     embedding_wasserstein = cdist(true_embeddings, learned_embeddings, metric=normalized_wasserstein_distance)
     metagene_wasserstein = cdist(true_metagenes, learned_metagenes, metric=normalized_wasserstein_distance)
     embedding_spatial_wasserstein = all_pairs_spatial_wasserstein(dataset)
+    _, matched_spatial_wasserstein = _match_spatial_wasserstein(
+        embedding_spatial_wasserstein[real_metagene_index],
+    )
 
     return {
         "metrics": {
@@ -191,14 +211,8 @@ def evaluate_ground_truth(
                 embedding_wasserstein[real_metagene_index],
                 axis=1,
             ).max(),
-            "embedding_spatial_wasserstein_maxmin": np.nanmin(
-                embedding_spatial_wasserstein[real_metagene_index],
-                axis=1,
-            ).max(),
-            "embedding_spatial_wasserstein_avgmin": np.min(
-                embedding_spatial_wasserstein[real_metagene_index],
-                axis=1,
-            ).mean(),
+            "embedding_spatial_wasserstein_mean_matched": np.nanmean(matched_spatial_wasserstein),
+            "embedding_spatial_wasserstein_worst_matched": np.nanmax(matched_spatial_wasserstein),
         },
         "pairwise_metrics": {
             "embedding_pearson_correlations": embedding_pearson_correlations,
@@ -343,7 +357,7 @@ class SimulationEvaluation:
                 "embedding_pearson_minmax",
                 "metagene_wasserstein_maxmin",
                 "embedding_wasserstein_maxmin",
-                "embedding_spatial_wasserstein_maxmin",
+                "embedding_spatial_wasserstein_worst_matched",
             ]
             if self.is_spatial:
                 metric_names.extend(["affinity_correlation", "affinity_coherence"])

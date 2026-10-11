@@ -13,6 +13,7 @@ from popari.analysis import (
     compute_pair_edge_classification_scores,
     compute_posthoc_colocalization,
     compute_spatial_colocalization,
+    compute_spatial_edge_energy_scores,
     frequency_weighted_interaction_matrix,
     match_categories_to_factors,
     summarize_matrix_correlations,
@@ -69,6 +70,20 @@ def _multisample_interaction_dataset():
         "first": np.diag([2.0, 3.0]),
         "second": np.diag([5.0, 7.0]),
     }
+    return dataset
+
+
+def _edge_classification_dataset():
+    dataset = ad.AnnData(X=np.ones((8, 2)))
+    dataset.popari.name = "replicate_0"
+    dataset.obs["batch"] = pd.Categorical(["replicate_0"] * dataset.n_obs)
+    dataset.obsm["X"] = np.eye(2)[np.arange(dataset.n_obs) % 2]
+    dataset.obsm["spatial"] = np.column_stack([np.arange(dataset.n_obs), np.zeros(dataset.n_obs)])
+    adjacency = np.zeros((dataset.n_obs, dataset.n_obs))
+    for start in (0, 1):
+        cycle = np.arange(start, dataset.n_obs, 2)
+        adjacency[cycle, np.roll(cycle, -1)] = 1
+    dataset.obsp["adjacency_matrix"] = csr_matrix(adjacency)
     return dataset
 
 
@@ -145,6 +160,43 @@ def test_compute_edge_interactions_rejects_incompatible_affinity_shape():
 
     with pytest.raises(ValueError, match=r"expected \(2, 2\)"):
         compute_edge_interactions(dataset, affinity=np.eye(3))
+
+
+def test_compute_spatial_edge_energy_scores_uses_balanced_nearest_nonedges():
+    dataset = _edge_classification_dataset()
+
+    scores = compute_spatial_edge_energy_scores(
+        dataset,
+        {"learned": -np.eye(2), "reversed": np.eye(2)},
+        rescale=False,
+        negative_pool_multiplier=1,
+        random_state=0,
+    )
+
+    assert scores["estimator"].tolist() == ["learned", "reversed"]
+    assert scores["auroc"].tolist() == pytest.approx([1.0, 0.0])
+    assert scores["embedding_similarity_auroc"].tolist() == pytest.approx([1.0, 1.0])
+    assert scores["auprc"].tolist() == pytest.approx([1.0, 0.5])
+    assert scores["num_positive_edges"].tolist() == [8, 8]
+    assert scores["num_negative_edges"].tolist() == [8, 8]
+    assert scores["distance_auroc"].nunique() == 1
+
+    repeated = compute_spatial_edge_energy_scores(
+        dataset,
+        {"learned": -np.eye(2), "reversed": np.eye(2)},
+        rescale=False,
+        negative_pool_multiplier=1,
+        random_state=0,
+    )
+    pd.testing.assert_frame_equal(scores, repeated)
+
+
+def test_compute_spatial_edge_energy_scores_rejects_graph_without_nonedges():
+    dataset = _edge_classification_dataset()
+    dataset.obsp["adjacency_matrix"] = csr_matrix(np.ones((8, 8)) - np.eye(8))
+
+    with pytest.raises(ValueError, match="only 0 nonneighbors"):
+        compute_spatial_edge_energy_scores(dataset, {"learned": -np.eye(2)}, rescale=False)
 
 
 def test_compute_differential_edge_interactions_uses_named_contrast():

@@ -3,6 +3,7 @@ edges."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -664,6 +665,136 @@ def compute_pair_edge_classification_scores(
     return pd.DataFrame(rows)
 
 
+def compute_spatial_edge_energy_scores(
+    dataset,
+    affinities: Mapping[str, np.ndarray],
+    *,
+    sample: str | None = None,
+    embedding_key: str = "X",
+    neighbor_key: str = "adjacency_matrix",
+    spatial_key: str = "spatial",
+    rescale: bool = True,
+    negative_pool_multiplier: int = 5,
+    random_state: int = 0,
+) -> pd.DataFrame:
+    """Classify spatial edges against source-matched nearest nonedges.
+
+    Every directed graph edge is a positive example. For a source cell with
+    ``d`` outgoing edges, ``d`` nonneighbors are sampled without replacement
+    from its nearest ``negative_pool_multiplier * d`` nonneighbors. The same
+    sampled pairs are scored by every supplied affinity matrix. The plain
+    embedding dot-product AUROC is returned separately as a diagnostic.
+
+    This is an in-sample explanatory diagnostic. On regular grid graphs,
+    positive and negative distances cannot be matched exactly, so the returned
+    distance-only AUROC and distance summaries must be inspected alongside the
+    energy scores.
+
+    """
+
+    if not affinities:
+        raise ValueError("At least one affinity matrix is required.")
+    if negative_pool_multiplier < 1:
+        raise ValueError("negative_pool_multiplier must be at least 1.")
+
+    sample_axis = _sample_axis(dataset)
+    sample = _resolve_sample(sample_axis, sample)
+    sample_dataset = dataset[sample_axis.indices(sample)]
+    embeddings = np.asarray(_scaled_embeddings(sample_dataset, embedding_key, rescale))
+    coordinates = np.asarray(sample_dataset.obsm[spatial_key], dtype=float)
+    if coordinates.ndim != 2 or len(coordinates) != len(embeddings):
+        raise ValueError(f"obsm[{spatial_key!r}] must contain one coordinate row per observation.")
+
+    source, positive_target, _ = _graph_edges(sample_dataset, neighbor_key)
+    source = np.asarray(source, dtype=int)
+    positive_target = np.asarray(positive_target, dtype=int)
+    if len(source) == 0:
+        raise ValueError(f"Sample {sample!r} has no spatial edges.")
+
+    adjacency = sample_dataset.obsp[neighbor_key].astype(bool).tocsr()
+    adjacency = (adjacency + adjacency.T).astype(bool).tocsr()
+    rng = np.random.default_rng(random_state)
+    negative_sources = []
+    negative_targets = []
+    for source_cell in np.unique(source):
+        degree = int(np.count_nonzero(source == source_cell))
+        excluded = np.zeros(sample_dataset.n_obs, dtype=bool)
+        excluded[source_cell] = True
+        excluded[adjacency.indices[adjacency.indptr[source_cell] : adjacency.indptr[source_cell + 1]]] = True
+        candidates = np.flatnonzero(~excluded)
+        if len(candidates) < degree:
+            raise ValueError(
+                f"Cell {sample_dataset.obs_names[source_cell]!r} has {degree} outgoing edges "
+                f"but only {len(candidates)} nonneighbors.",
+            )
+        distances = np.linalg.norm(coordinates[candidates] - coordinates[source_cell], axis=1)
+        pool_size = min(len(candidates), negative_pool_multiplier * degree)
+        nearest_pool = candidates[np.argsort(distances, kind="stable")[:pool_size]]
+        sampled_targets = rng.choice(nearest_pool, size=degree, replace=False)
+        negative_sources.extend([source_cell] * degree)
+        negative_targets.extend(sampled_targets.tolist())
+
+    negative_source = np.asarray(negative_sources, dtype=int)
+    negative_target = np.asarray(negative_targets, dtype=int)
+    if len(negative_source) != len(source):
+        raise RuntimeError("Spatial edge sampling did not preserve class balance.")
+
+    positive_distances = np.linalg.norm(coordinates[source] - coordinates[positive_target], axis=1)
+    negative_distances = np.linalg.norm(coordinates[negative_source] - coordinates[negative_target], axis=1)
+    labels = np.concatenate([np.ones(len(source), dtype=bool), np.zeros(len(negative_source), dtype=bool)])
+    distance_scores = -np.concatenate([positive_distances, negative_distances])
+    distance_auroc = roc_auc_score(labels, distance_scores)
+    positive_similarity = np.einsum(
+        "ij,ij->i",
+        embeddings[source],
+        embeddings[positive_target],
+    )
+    negative_similarity = np.einsum(
+        "ij,ij->i",
+        embeddings[negative_source],
+        embeddings[negative_target],
+    )
+    embedding_similarity_auroc = roc_auc_score(
+        labels,
+        np.concatenate([positive_similarity, negative_similarity]),
+    )
+
+    rows = []
+    expected_shape = (embeddings.shape[1], embeddings.shape[1])
+    for estimator, affinity in affinities.items():
+        affinity = np.asarray(affinity)
+        if affinity.shape != expected_shape:
+            raise ValueError(
+                f"Affinity matrix {estimator!r} has shape {affinity.shape}; expected {expected_shape}.",
+            )
+        positive_scores = -np.einsum(
+            "ij,ij->i",
+            embeddings[source] @ affinity,
+            embeddings[positive_target],
+        )
+        negative_scores = -np.einsum(
+            "ij,ij->i",
+            embeddings[negative_source] @ affinity,
+            embeddings[negative_target],
+        )
+        scores = np.concatenate([positive_scores, negative_scores])
+        auroc = roc_auc_score(labels, scores)
+        rows.append(
+            {
+                "estimator": str(estimator),
+                "auroc": auroc,
+                "embedding_similarity_auroc": embedding_similarity_auroc,
+                "auprc": average_precision_score(labels, scores),
+                "distance_auroc": distance_auroc,
+                "positive_distance_mean": positive_distances.mean(),
+                "negative_distance_mean": negative_distances.mean(),
+                "num_positive_edges": len(source),
+                "num_negative_edges": len(negative_source),
+            },
+        )
+    return pd.DataFrame.from_records(rows)
+
+
 def frequency_weighted_interaction_matrix(
     interaction_matrix: pd.DataFrame,
     edge_rate_matrix: pd.DataFrame,
@@ -817,6 +948,7 @@ __all__ = [
     compute_category_edge_rates.__name__,
     match_categories_to_factors.__name__,
     compute_pair_edge_classification_scores.__name__,
+    compute_spatial_edge_energy_scores.__name__,
     compute_spatial_colocalization.__name__,
     compute_posthoc_colocalization.__name__,
     frequency_weighted_interaction_matrix.__name__,
