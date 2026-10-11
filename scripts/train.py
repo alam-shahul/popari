@@ -9,6 +9,7 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from tqdm.auto import tqdm
 
+from popari.benchmark import ResourceProfiler, save_resource_metrics
 from popari.config import POPARRI_RESULT_CONFIG_KEYS, hash_config, select_minimal_config
 from popari.io import save_anndata_hierarchy
 from popari.model import Popari
@@ -86,7 +87,10 @@ def train_from_config(config: DictConfig) -> Path:
         wandb_kwargs["config"] = OmegaConf.to_container(resolved_config, resolve=True)
         wandb_kwargs["id"] = uuid.uuid4().hex
 
+    profile_path = result_directory / "resource_metrics.json"
     expected_results = [result_directory / f"level_{level}.h5ad" for level in range(config.model.hierarchical_levels)]
+    if config.profiling.enabled:
+        expected_results.append(profile_path)
     if config.overwrite and result_directory.exists():
         logger.info("Removing cached Popari result at {}", result_directory)
         shutil.rmtree(result_directory)
@@ -101,33 +105,61 @@ def train_from_config(config: DictConfig) -> Path:
     result_directory.mkdir(parents=True)
     OmegaConf.save(resolved_config, result_directory / "config.yaml")
 
-    model = Popari(**model_kwargs)
-    with Trainer(
-        model,
-        nmf_iterations=config.training.nmf_iterations,
-        spatial_preiterations=config.training.spatial_preiterations,
-        iterations=config.training.iterations,
-        verbose=config.verbose,
-        use_wandb=config.tracking.enabled,
-        wandb_kwargs=wandb_kwargs,
-    ) as trainer:
-        trainer.train()
-        hierarchy = model.materialize_results()
-        save_anndata_hierarchy(result_directory, hierarchy)
-        if trainer.wandb_run is not None:
-            trainer.wandb_run.summary["config_uuid"] = config_uuid
-            trainer.wandb_run.summary["result_directory"] = str(result_directory)
-            if config.tracking.upload_results:
-                log_popari_results(
-                    trainer.wandb_run,
-                    result_directory,
-                    metadata={
-                        "schema_version": SCHEMA_VERSION,
-                        "hierarchical_levels": len(hierarchy),
-                        "config_uuid": config_uuid,
-                    },
+    profiler = ResourceProfiler(enabled=config.profiling.enabled, device=config.torch_device)
+    profiler.start()
+    model = None
+    try:
+        model = Popari(**model_kwargs)
+        with Trainer(
+            model,
+            nmf_iterations=config.training.nmf_iterations,
+            spatial_preiterations=config.training.spatial_preiterations,
+            iterations=config.training.iterations,
+            verbose=config.verbose,
+            use_wandb=config.tracking.enabled,
+            wandb_kwargs=wandb_kwargs,
+        ) as trainer:
+            trainer.train()
+            hierarchy = model.materialize_results()
+            save_anndata_hierarchy(result_directory, hierarchy)
+            metrics = profiler.stop(success=True, workdir=Path(__file__).resolve().parents[1])
+            if metrics is not None:
+                profile = metrics.with_dataset(
+                    num_observations=model.adata.n_obs,
+                    num_samples=len(model.replicate_names),
+                    num_genes=model.adata.n_vars,
                 )
-        return result_directory
+                profile.update(model.adata.uns.get("runtime_benchmark", {}))
+                save_resource_metrics(profile_path, profile)
+            if trainer.wandb_run is not None:
+                trainer.wandb_run.summary["config_uuid"] = config_uuid
+                trainer.wandb_run.summary["result_directory"] = str(result_directory)
+                if metrics is not None:
+                    trainer.wandb_run.summary.update(profile)
+                if config.tracking.upload_results:
+                    log_popari_results(
+                        trainer.wandb_run,
+                        result_directory,
+                        metadata={
+                            "schema_version": SCHEMA_VERSION,
+                            "hierarchical_levels": len(hierarchy),
+                            "config_uuid": config_uuid,
+                        },
+                    )
+            return result_directory
+    except Exception:
+        metrics = profiler.stop(success=False, workdir=Path(__file__).resolve().parents[1])
+        if metrics is not None:
+            profile = metrics.to_dict()
+            if model is not None:
+                profile = metrics.with_dataset(
+                    num_observations=model.adata.n_obs,
+                    num_samples=len(model.replicate_names),
+                    num_genes=model.adata.n_vars,
+                )
+                profile.update(model.adata.uns.get("runtime_benchmark", {}))
+            save_resource_metrics(profile_path, profile)
+        raise
 
 
 @hydra.main(config_path="../configs", config_name="train", version_base="1.3")

@@ -27,10 +27,17 @@ class BenchmarkJob:
     command: list[str]
     workdir: Path
     tracking_project: str | None
+    profile_path: Path | None = None
 
     @property
     def is_complete(self) -> bool:
-        return all(path.is_file() for path in self.expected_results)
+        return all(path.is_file() for path in self.expected_results) and (
+            self.profile_path is None or self.profile_path.is_file()
+        )
+
+
+def _profiling_enabled(config) -> bool:
+    return bool(OmegaConf.select(config, "profiling.enabled", default=False))
 
 
 def _derived_affinity_overrides(dataset_path: Path, method_config) -> list[str]:
@@ -126,6 +133,7 @@ def _popari_command(
         f"tracking.project={tracking.project}",
         f"tracking.group={config.name}",
         f"verbose={config.runtime.verbose}",
+        f"profiling.enabled={_hydra_value(_profiling_enabled(config))}",
         *_benchmark_overrides(config, method, dataset_id, random_state),
         *_config_overrides("model", method_config.model),
         *_derived_affinity_overrides(dataset_path, method_config),
@@ -183,6 +191,7 @@ def build_job(
             command,
             repo_root,
             tracking_project,
+            result_directory / "resource_metrics.json" if _profiling_enabled(config) else None,
         )
     if backend == "stamp":
         model = method_config.model
@@ -249,6 +258,8 @@ def build_job(
         ]
         if overwrite:
             command.append("--overwrite")
+        if _profiling_enabled(config):
+            command.append("--profile")
         return BenchmarkJob(
             method,
             dataset_id,
@@ -258,6 +269,7 @@ def build_job(
             command,
             repo_root,
             tracking_project,
+            result_directory / "resource_metrics.json" if _profiling_enabled(config) else None,
         )
 
     if backend == "inspire":
@@ -302,6 +314,7 @@ def build_job(
             f"+benchmark.dataset_id={dataset_id}",
             f"+benchmark.model_random_state={random_state}",
             f"+config_uuid={config_uuid}",
+            f"profiling.enabled={_hydra_value(_profiling_enabled(config))}",
         ]
         return BenchmarkJob(
             method,
@@ -312,6 +325,7 @@ def build_job(
             command,
             inspire_repo,
             tracking_project,
+            result_directory / "resource_metrics.json" if _profiling_enabled(config) else None,
         )
 
     if backend == "nsf":
@@ -375,6 +389,7 @@ def build_job(
             command,
             nsf_repo,
             tracking_project,
+            result_directory / "resource_metrics.json" if _profiling_enabled(config) else None,
         )
 
     raise ValueError(f"Unsupported benchmark backend: {backend!r}.")

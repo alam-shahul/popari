@@ -65,6 +65,27 @@ def mock_training(monkeypatch):
     return model_constructor, trainer_constructor, trainer, save_results, log_results
 
 
+def test_train_from_config_writes_resource_profile(tmp_path, monkeypatch):
+    mock_training(monkeypatch)
+    config = compose_train_config(
+        "data.dataset_path=/path/to/input.h5ad",
+        "model.K=3",
+        "initial_device=cpu",
+        "torch_device=cpu",
+        "profiling.enabled=true",
+        f"output_dir={tmp_path}",
+    )
+
+    result_directory = train_script.train_from_config(config)
+    profile = yaml.safe_load((result_directory / "resource_metrics.json").read_text())
+
+    assert profile["success"] is True
+    assert profile["num_observations"] == 12
+    assert profile["num_samples"] == 2
+    assert profile["num_genes"] == 5
+    assert profile["peak_gpu_reserved_bytes"] == 0
+
+
 def test_hydra_config_composes_training_overrides():
     config = compose_train_config(
         "data.dataset_path=/path/to/input.h5ad",

@@ -1,0 +1,13 @@
+# @package _global_
+
+defaults:
+  - runtime_scaling
+  - _self_
+
+name: scmultisim-runtime-scaling-large-k5-v1
+data_root: /work/magroup/shahula/spatiotemporal_transcriptomics_integration/data/scmultisim_popari_stamp_benchmark/runtime_scaling_large
+result_root: /work/magroup/shahula/spatiotemporal_transcriptomics_integration/data/scmultisim_popari_stamp_benchmark_results/runtime_scaling_large
+
+generation:
+  cells_per_sample_values: [1000, 2000, 4000, 8000, 16000, 32000, 64000]
+  replicates_per_time_values: [1, 2, 4, 8, 16, 32, 64, 128, 256]

@@ -195,3 +195,25 @@ def test_tracked_stamp_overwrites_existing_result(tmp_path, monkeypatch):
     assert len(wandb.init.call_args.kwargs["id"]) == 32
     assert wandb.init.call_args.kwargs["id"] != "canonical-id"
     assert wandb.init.call_args.kwargs["config"]["config_uuid"] == "canonical-id"
+
+
+def test_tracked_stamp_writes_resource_profile(tmp_path, monkeypatch):
+    fake_sctm(monkeypatch)
+    input_path = stamp_dataset(tmp_path)
+    result_path = tmp_path / "stamp" / "result.h5ad"
+
+    run_stamp.run_tracked_stamp(
+        input_path,
+        result_path,
+        n_topics=2,
+        device="cpu",
+        max_epochs=2,
+        min_epochs=1,
+        profile=True,
+    )
+
+    profile = json.loads((result_path.parent / "resource_metrics.json").read_text())
+    assert profile["success"] is True
+    assert profile["num_observations"] == 4
+    assert profile["num_samples"] == 2
+    assert profile["num_genes"] == 3

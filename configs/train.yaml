@@ -50,3 +50,6 @@ tracking:
   project: revisions
   group: null
   name: null
+
+profiling:
+  enabled: false

@@ -14,6 +14,7 @@ HIERARCHICAL_CONFIG = load_benchmark_config(REPO_ROOT, "hierarchical")
 SCMULTISIM_CONFIG = load_benchmark_config(REPO_ROOT, "scmultisim")
 SCMULTISIM_N100_SINGLE_CONFIG = load_benchmark_config(REPO_ROOT, "scmultisim_diffusion_n100_single")
 SCMULTISIM_MIXING_CONFIG = load_benchmark_config(REPO_ROOT, "scmultisim_spatial_mixing")
+RUNTIME_CONFIG = load_benchmark_config(REPO_ROOT, "runtime_scaling")
 
 
 def test_hierarchical_benchmark_config_defines_complete_method_grid():
@@ -255,3 +256,35 @@ def test_generic_slurm_wrapper_forwards_hydra_overrides():
     assert 'task_index="${SLURM_ARRAY_TASK_ID}"' in wrapper
     assert "DATA_ROOT" not in wrapper
     assert "RESULT_ROOT" not in wrapper
+
+
+def test_runtime_popari_job_derives_four_profiled_affinity_groups(tmp_path):
+    dataset_path = tmp_path / "cells_per_sample_250_cohort_0" / "processed_dataset.h5ad"
+    dataset_path.parent.mkdir()
+    samples = [f"diffusion_{time}_rep{replicate}" for time in range(4) for replicate in range(1, 4)]
+    dataset = ad.AnnData(
+        np.ones((len(samples), 2)),
+        obs=pd.DataFrame(
+            {
+                "batch": samples,
+                "diffusion_time": np.repeat([0.0, 1.0, 2.0, 4.0], 3),
+            },
+            index=[f"cell_{index}" for index in range(len(samples))],
+        ),
+    )
+    dataset.write_h5ad(dataset_path)
+
+    job = job_builder.build_job(
+        RUNTIME_CONFIG,
+        "popari",
+        dataset_path,
+        tmp_path / "results",
+        REPO_ROOT,
+        0,
+    )
+
+    assert job.profile_path == job.result_directory / "resource_metrics.json"
+    assert not job.is_complete
+    assert "profiling.enabled=true" in job.command
+    assert any(argument.startswith("model.groups={time_0:") for argument in job.command)
+    assert "model.regularization_groups={trajectory:[time_0,time_1,time_2,time_3]}" in job.command

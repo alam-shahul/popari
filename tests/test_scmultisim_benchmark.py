@@ -7,6 +7,7 @@ from scipy.sparse import csr_array, eye
 
 from popari.benchmark import prepare_scmultisim_datasets
 from popari.schema import SAMPLE_KEY_KEY, SCHEMA_VERSION, SCHEMA_VERSION_KEY
+from scripts.generate_runtime_benchmark import compose_runtime_case, resolve_runtime_task, runtime_specs
 from scripts.generate_scmultisim_diffusion import compose_diffusion_case, resolve_diffusion_task
 from scripts.generate_scmultisim_spatial_mixing import compose_spatial_mixing_case, resolve_spatial_mixing_task
 from scripts.scmultisim_benchmark import (
@@ -37,6 +38,58 @@ def diffusion_generation_config(tmp_path, **overrides):
     }
     values.update(overrides)
     return OmegaConf.create(values)
+
+
+def runtime_generation_config(tmp_path):
+    return OmegaConf.create(
+        {
+            "task_index": None,
+            "data_root": str(tmp_path / "runtime_scaling"),
+            "generation": {
+                "cohort": 0,
+                "cells_per_sample_values": [250, 500, 1000, 2000, 4000, 8000],
+                "replicates_per_time_values": [1, 2, 4, 8, 16, 32],
+                "fixed_replicates_per_time": 3,
+                "fixed_cells_per_sample": 500,
+                "reference_cells_per_sample": 500,
+                "reference_grid_size": 35,
+                "diffusion_times": [0.0, 1.0, 2.0, 4.0],
+                "num_cell_types": 5,
+                "num_genes": 200,
+                "num_cifs": 50,
+                "cif_sigma": 0.1,
+                "diff_cif_fraction": 0.9,
+                "vary": "s",
+                "intrinsic_noise": 1.0,
+                "discrete_min_pop_size": 20,
+            },
+            "overwrite": False,
+        },
+    )
+
+
+def test_runtime_generation_grid_spans_cells_and_samples(tmp_path):
+    config = runtime_generation_config(tmp_path)
+    specs = runtime_specs(config)
+
+    assert len(specs) == 12
+    assert len({spec["dataset_id"] for spec in specs}) == 12
+    assert resolve_runtime_task(config, 0)["num_cells"] == 250
+    assert resolve_runtime_task(config, 5)["num_cells"] == 8000
+    assert resolve_runtime_task(config, 6)["scale"] == 4
+    assert resolve_runtime_task(config, 11)["scale"] == 128
+
+    large_slide = compose_runtime_case(config, specs[5])
+    assert large_slide.experiment.options.cci["grid.size"] == 140
+
+    composed = compose_runtime_case(config, specs[-1])
+    assert composed.benchmark_root == str(tmp_path)
+    assert composed.experiment.name == "runtime_scaling"
+    assert composed.benchmark_variant == "num_samples_128_cohort_0"
+    assert composed.experiment.options.num_cells == 500
+    assert composed.experiment.options.cci["grid.size"] == 35
+    assert list(composed.experiment.options.discrete_pop_size) == [100] * 5
+    assert composed.experiment.spatial_diffusion.replicates_per_time == 32
 
 
 def test_diffusion_generation_composes_balanced_replicated_cohort(tmp_path):

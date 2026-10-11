@@ -7,8 +7,10 @@ from pathlib import Path
 
 import anndata as ad
 import numpy as np
+import torch
 from scipy import sparse
 
+from popari.benchmark import ResourceProfiler, save_resource_metrics
 from popari.io import load_anndata, save_anndata
 
 
@@ -84,6 +86,7 @@ def run_tracked_stamp(
     dataset_id: str | None = None,
     model_random_state: int | None = None,
     config_uuid: str | None = None,
+    profile: bool = False,
     **training_kwargs,
 ) -> Path:
     """Train STAMP or reuse a local result while recording its location."""
@@ -103,32 +106,61 @@ def run_tracked_stamp(
         "training": training_kwargs,
         "result_directory": str(result_path.parent),
         "result_path": str(result_path),
+        "profiling": {"enabled": profile},
     }
     run = None
     if use_wandb:
         wandb = importlib.import_module("wandb")
+        wandb_kwargs = {
+            "entity": wandb_entity,
+            "project": wandb_project,
+            "group": wandb_group,
+            "config": config,
+        }
+        wandb_kwargs["id"] = uuid.uuid4().hex
         run = wandb.init(
-            entity=wandb_entity,
-            project=wandb_project,
-            group=wandb_group,
-            config=config,
-            id=uuid.uuid4().hex,
+            **wandb_kwargs,
         )
 
     overwrite = bool(training_kwargs.get("overwrite", False))
-    cache_hit = result_path.exists() and not overwrite
+    profile_path = result_path.parent / "resource_metrics.json"
+    cache_hit = result_path.exists() and (not profile or profile_path.exists()) and not overwrite
+    profiler = ResourceProfiler(
+        enabled=profile,
+        device=str(training_kwargs.get("device", "cuda:0")),
+    )
     try:
         if not cache_hit:
+            profiler.start()
             train_stamp(dataset_path, result_path, **training_kwargs)
+            metrics = profiler.stop(success=True, workdir=Path(__file__).resolve().parents[1])
+            if metrics is not None:
+                result = ad.read_h5ad(result_path, backed="r")
+                profile_values = metrics.with_dataset(
+                    num_observations=result.n_obs,
+                    num_samples=result.obs[training_kwargs.get("batch_key", "batch")].nunique(),
+                    num_genes=result.n_vars,
+                )
+                profile_values.update(result.uns.get("runtime_benchmark", {}))
+                result.file.close()
+                save_resource_metrics(profile_path, profile_values)
         if run is not None:
-            run.summary.update(
-                {
-                    "cache_hit": cache_hit,
-                    "config_uuid": config_uuid,
-                    "result_directory": str(result_path.parent),
-                    "result_path": str(result_path),
-                },
-            )
+            summary = {
+                "cache_hit": cache_hit,
+                "config_uuid": config_uuid,
+                "result_directory": str(result_path.parent),
+                "result_path": str(result_path),
+            }
+            if not cache_hit and profile:
+                summary.update(profile_values)
+            run.summary.update(summary)
+    except Exception:
+        metrics = profiler.stop(success=False, workdir=Path(__file__).resolve().parents[1])
+        if metrics is not None:
+            save_resource_metrics(profile_path, metrics.to_dict())
+            if run is not None:
+                run.summary.update(metrics.to_dict())
+        raise
     finally:
         if run is not None:
             run.finish()
@@ -229,6 +261,7 @@ def main() -> None:
     parser.add_argument("--dataset-id")
     parser.add_argument("--model-random-state", type=int)
     parser.add_argument("--config-uuid")
+    parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()
     output = run_tracked_stamp(**vars(args))
     print(f"Saved STAMP result: {output}")

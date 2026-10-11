@@ -1,0 +1,13 @@
+defaults:
+  - experiment: runtime_scaling
+  - _self_
+
+task_index: null
+overwrite: false
+
+hydra:
+  job:
+    chdir: false
+  output_subdir: null
+  run:
+    dir: .
