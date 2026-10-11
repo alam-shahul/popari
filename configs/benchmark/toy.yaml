@@ -1,0 +1,61 @@
+# @package _global_
+
+name: toy-spatial-affinity-k3-v1
+model_random_states: [0]
+
+tracking:
+  enabled: false
+  upload_results: false
+  entity: popari
+  project: revisions
+
+runtime:
+  device: cpu
+  dtype: float64
+  verbose: 1
+
+popari_common:
+  model:
+    K: 3
+    initialization_method: ground_truth
+    groups: disjoint
+    regularization_groups: null
+    lambda_Sigma_bar: 0
+    embedding_mini_iterations: 200
+  training:
+    nmf_iterations: 5
+    spatial_preiterations: 0
+    iterations: 20
+
+methods:
+  lambda-1e-1:
+    label: lambda-1e-1
+    backend: popari
+    expected_results: [level_0.h5ad]
+    model:
+      lambda_Sigma_x_inv: 1.0e-1
+    training: {}
+
+  lambda-1e-2:
+    label: lambda-1e-2
+    backend: popari
+    expected_results: [level_0.h5ad]
+    model:
+      lambda_Sigma_x_inv: 1.0e-2
+    training: {}
+
+  lambda-1e-3:
+    label: lambda-1e-3
+    backend: popari
+    expected_results: [level_0.h5ad]
+    model:
+      lambda_Sigma_x_inv: 1.0e-3
+    training: {}
+
+  lambda-1e-4:
+    label: lambda-1e-4
+    backend: popari
+    expected_results: [level_0.h5ad]
+    model:
+      lambda_Sigma_x_inv: 1.0e-4
+    training: {}

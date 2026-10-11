@@ -611,12 +611,18 @@ def four_neighbor_grid_adjacency(grid_size: int) -> csr_array:
     )
 
 
-def create_spatial_affinity_demo_datasets(
+def create_spatial_affinity_demo(
     config: SimulationConfig,
     scenario_names: Sequence[str] = SPATIAL_AFFINITY_DEMO_SCENARIOS,
     noiseless: bool = False,
-) -> tuple[ad.AnnData, ...]:
-    """Create datasets demonstrating canonical spatial-affinity patterns."""
+) -> ad.AnnData:
+    """Create one canonical multisample spatial-affinity demonstration."""
+
+    scenario_names = tuple(scenario_names)
+    if not scenario_names:
+        raise ValueError("scenario_names must contain at least one scenario.")
+    if len(scenario_names) != len(set(scenario_names)):
+        raise ValueError("scenario_names must be unique.")
 
     metagenes, magnitudes = make_disjoint_metagenes(config.num_genes, num_metagenes=3)
     adjacency = four_neighbor_grid_adjacency(config.grid_size)
@@ -641,8 +647,7 @@ def create_spatial_affinity_demo_datasets(
             )
             expression[expressed] = np.abs(expression[expressed] + noise[expressed])
 
-        dataset = ad.AnnData(X=csr_array(expression))
-        dataset.popari.name = scenario_name
+        dataset = ad.AnnData(X=expression)
         dataset.obs_names = [f"{scenario_name}_{index}" for index in range(dataset.n_obs)]
         dataset.var_names = [f"gene_{index}" for index in range(config.num_genes)]
         dataset.obs["scenario"] = scenario_name
@@ -654,26 +659,43 @@ def create_spatial_affinity_demo_datasets(
 
         dataset.obsm["spatial"] = coordinates.copy()
         dataset.simulation.ground_truth_X = embeddings
-        dataset.simulation.ground_truth_M = metagenes
-        dataset.uns["simulation_parameters"] = {
-            "cell_type_names": list(SPATIAL_AFFINITY_DEMO_CELL_TYPES),
-            "scenario_name": scenario_name,
-        }
-        dataset.uns["cell_type_definitions"] = {
-            scenario_name: SPATIAL_AFFINITY_DEMO_CELL_TYPES,
-        }
-        dataset.uns["ground_truth_metagene_magnitudes"] = magnitudes
-        dataset.uns["domain_names"] = [scenario_name]
         dataset.obsp["adjacency_matrix"] = adjacency.copy()
         dataset.obsp["spatial_connectivities"] = adjacency.copy()
         datasets.append(dataset)
 
-    return tuple(datasets)
+    adata = ad.concat(
+        datasets,
+        index_unique=None,
+        join="inner",
+        merge="same",
+        pairwise=True,
+    )
+    adata.obs["batch"] = adata.obs["batch"].astype("category")
+    adata.obs["batch"] = adata.obs["batch"].cat.reorder_categories(scenario_names, ordered=True)
+    adata.uns[DATASET_NAME_KEY] = "multisample" if len(scenario_names) > 1 else scenario_names[0]
+    adata.uns[SAMPLE_KEY_KEY] = "batch"
+    adata.uns[SCHEMA_VERSION_KEY] = SCHEMA_VERSION
+    adata.simulation.ground_truth_M = metagenes
+    adata.uns["simulation_parameters"] = {
+        **asdict(config),
+        "cell_type_names": list(SPATIAL_AFFINITY_DEMO_CELL_TYPES),
+        "scenario_names": list(scenario_names),
+        "noiseless": noiseless,
+    }
+    adata.uns["cell_type_definitions"] = {
+        scenario_name: SPATIAL_AFFINITY_DEMO_CELL_TYPES for scenario_name in scenario_names
+    }
+    adata.uns["ground_truth_metagene_magnitudes"] = magnitudes
+    adata.uns["domain_names"] = list(scenario_names)
+    _add_pseudocounts(adata)
+    adata.X = csr_array(adata.X)
+    adata.popari.validate()
+    return adata
 
 
 __all__ = [
     SimulationResult.__name__,
-    create_spatial_affinity_demo_datasets.__name__,
+    create_spatial_affinity_demo.__name__,
     four_neighbor_grid_adjacency.__name__,
     generate_simulation.__name__,
     generate_simulation_sweep.__name__,

@@ -14,7 +14,31 @@ HIERARCHICAL_CONFIG = load_benchmark_config(REPO_ROOT, "hierarchical")
 SCMULTISIM_CONFIG = load_benchmark_config(REPO_ROOT, "scmultisim")
 SCMULTISIM_N100_SINGLE_CONFIG = load_benchmark_config(REPO_ROOT, "scmultisim_diffusion_n100_single")
 SCMULTISIM_MIXING_CONFIG = load_benchmark_config(REPO_ROOT, "scmultisim_spatial_mixing")
+TOY_CONFIG = load_benchmark_config(REPO_ROOT, "toy")
 RUNTIME_CONFIG = load_benchmark_config(REPO_ROOT, "runtime_scaling")
+
+
+def test_toy_benchmark_config_defines_joint_regularization_sweep():
+    validate_benchmark_config(TOY_CONFIG)
+
+    assert list(TOY_CONFIG.model_random_states) == [0]
+    assert list(TOY_CONFIG.methods) == [
+        "lambda-1e-1",
+        "lambda-1e-2",
+        "lambda-1e-3",
+        "lambda-1e-4",
+    ]
+    assert TOY_CONFIG.runtime.device == "cpu"
+    assert TOY_CONFIG.runtime.dtype == "float64"
+    assert TOY_CONFIG.popari_common.model.K == 3
+    assert TOY_CONFIG.popari_common.model.initialization_method == "ground_truth"
+    assert TOY_CONFIG.popari_common.model.groups == "disjoint"
+    assert TOY_CONFIG.popari_common.model.regularization_groups is None
+    assert TOY_CONFIG.popari_common.model.lambda_Sigma_bar == 0
+    np.testing.assert_allclose(
+        [method.model.lambda_Sigma_x_inv for method in TOY_CONFIG.methods.values()],
+        [1e-1, 1e-2, 1e-3, 1e-4],
+    )
 
 
 def test_hierarchical_benchmark_config_defines_complete_method_grid():

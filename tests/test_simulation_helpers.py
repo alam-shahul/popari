@@ -16,7 +16,7 @@ from popari.simulation.synthetic import (
     _assign_domains,
     _create_dataset,
     _grid_coordinates,
-    create_spatial_affinity_demo_datasets,
+    create_spatial_affinity_demo,
     four_neighbor_grid_adjacency,
     generate_simulation,
     make_disjoint_metagenes,
@@ -208,19 +208,22 @@ def test_four_neighbor_grid_adjacency_has_expected_degrees():
     assert set(degrees[[5, 6, 9, 10]]) == {4}
 
 
-def test_spatial_affinity_demo_datasets_use_simulation_schema():
-    datasets = create_spatial_affinity_demo_datasets(_small_config())
+def test_spatial_affinity_demo_uses_unified_simulation_schema():
+    dataset = create_spatial_affinity_demo(_small_config())
+    clean_expression = dataset.simulation.ground_truth_expression
+    metagene_support = np.where(dataset.simulation.ground_truth_M > 0, 1, 0)
 
-    for dataset in datasets:
-        clean_expression = dataset.simulation.ground_truth_expression
-        metagene_support = np.where(dataset.simulation.ground_truth_M > 0, 1, 0)
-        assert type(dataset) is ad.AnnData
-        assert dataset.X.shape == (36, 20)
-        assert issparse(dataset.X)
-        assert dataset.simulation.ground_truth_M.shape == (20, 3)
-        assert dataset.simulation.ground_truth_X.shape == (36, 3)
-        assert np.all(metagene_support.sum(axis=1) == 1)
-        assert np.all(np.count_nonzero(dataset.simulation.ground_truth_X, axis=1) == 1)
-        assert np.all(dataset.X.toarray()[clean_expression == 0] == 0)
-        assert "adjacency_matrix" in dataset.obsp
-        assert "adjacency_list" not in dataset.obsm
+    assert type(dataset) is ad.AnnData
+    assert dataset.popari.sample_names == SPATIAL_AFFINITY_DEMO_SCENARIOS
+    assert dataset.X.shape == (4 * 36, 20)
+    assert issparse(dataset.X)
+    assert issparse(dataset.layers["counts"])
+    assert np.issubdtype(dataset.layers["counts"].dtype, np.integer)
+    assert dataset.simulation.ground_truth_M.shape == (20, 3)
+    assert dataset.simulation.ground_truth_X.shape == (4 * 36, 3)
+    assert np.all(metagene_support.sum(axis=1) == 1)
+    assert np.all(np.count_nonzero(dataset.simulation.ground_truth_X, axis=1) == 1)
+    assert np.all(dataset.X.toarray()[clean_expression == 0] == 0)
+    assert dataset.obsp["adjacency_matrix"].shape == (4 * 36, 4 * 36)
+    dataset.popari.validate_spatial_graph()
+    assert "adjacency_list" not in dataset.obsm
