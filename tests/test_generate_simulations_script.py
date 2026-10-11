@@ -61,8 +61,8 @@ def test_default_multirun_sweeps_twenty_noise_and_seed_combinations():
 
 
 def test_effective_config_hash_ignores_operational_values():
-    first = compose_generation_config("output_dir=first", "verbose=0")
-    second = compose_generation_config("output_dir=second", "verbose=2")
+    first = compose_generation_config("output_root=first", "verbose=0")
+    second = compose_generation_config("output_root=second", "verbose=2")
     first_simulation = SimulationConfig(**OmegaConf.to_container(first.simulation, resolve=True))
     second_simulation = SimulationConfig(**OmegaConf.to_container(second.simulation, resolve=True))
     _, first_replicates = generation_script._resolve_preset(first.preset, first.num_replicates)
@@ -72,6 +72,14 @@ def test_effective_config_hash_ignores_operational_values():
     second_effective = generation_script._effective_config(second, second_simulation, second_replicates, None)
 
     assert generation_script.hash_config(first_effective) == generation_script.hash_config(second_effective)
+
+
+def test_output_directory_is_partitioned_by_gaussian_noise():
+    first = compose_generation_config("output_root=simulations", "simulation.sig_y_scale=1.0")
+    second = compose_generation_config("output_root=simulations", "simulation.sig_y_scale=2.0")
+
+    assert OmegaConf.to_container(first, resolve=True)["output_dir"] == "simulations/sig_y_scale_1.0"
+    assert OmegaConf.to_container(second, resolve=True)["output_dir"] == "simulations/sig_y_scale_2.0"
 
 
 def test_effective_config_hash_includes_gaussian_noise():
@@ -104,7 +112,7 @@ def test_effective_config_hash_changes_with_generation_parameters():
 def test_generate_from_config_saves_pseudocount_dataset_and_reuses_cache(tmp_path):
     config = compose_generation_config(
         "simulation_preset=hierarchical_cortex",
-        f"output_dir={tmp_path}",
+        f"output_root={tmp_path}",
         "simulation.num_genes=20",
         "simulation.grid_size=4",
         "simulation.calculate_neighbors=false",
@@ -116,7 +124,7 @@ def test_generate_from_config_saves_pseudocount_dataset_and_reuses_cache(tmp_pat
     cached_directory = generation_script.generate_from_config(config)
 
     assert cached_directory == result_directory
-    assert result_directory.parent == tmp_path
+    assert result_directory.parent == tmp_path / "sig_y_scale_1.0"
     assert (result_directory / "config.yaml").is_file()
     dataset = load_anndata(result_directory / "processed_dataset.h5ad")
     assert dataset.shape == (16, 20)
@@ -130,7 +138,7 @@ def test_generate_from_config_saves_pseudocount_dataset_and_reuses_cache(tmp_pat
 def test_generate_from_config_rejects_incomplete_cache(tmp_path):
     config = compose_generation_config(
         "simulation_preset=hierarchical_cortex",
-        f"output_dir={tmp_path}",
+        f"output_root={tmp_path}",
         "simulation.num_genes=20",
         "simulation.grid_size=4",
         "simulation.calculate_neighbors=false",
@@ -139,8 +147,8 @@ def test_generate_from_config_rejects_incomplete_cache(tmp_path):
     simulation = SimulationConfig(**OmegaConf.to_container(config.simulation, resolve=True))
     _, replicates = generation_script._resolve_preset(config.preset, config.num_replicates)
     effective = generation_script._effective_config(config, simulation, replicates, None)
-    incomplete_directory = tmp_path / generation_script.hash_config(effective)
-    incomplete_directory.mkdir()
+    incomplete_directory = tmp_path / "sig_y_scale_1.0" / generation_script.hash_config(effective)
+    incomplete_directory.mkdir(parents=True)
 
     with pytest.raises(FileExistsError, match="Incomplete simulation directory"):
         generation_script.generate_from_config(config)

@@ -1,0 +1,8 @@
+# @package _global_
+
+defaults:
+  - /benchmark: hierarchical
+  - _self_
+
+data_root: /work/magroup/shahula/spatiotemporal_transcriptomics_integration/data/synthetic_cortex/hierarchical_n20/sig_y_scale_2.0
+result_root: /work/magroup/shahula/spatiotemporal_transcriptomics_integration/data/synthetic_cortex/hierarchical_n20_results

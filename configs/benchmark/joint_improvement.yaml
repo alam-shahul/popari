@@ -1,0 +1,97 @@
+# @package _global_
+
+name: joint-improvement-rounded-k11-v2
+model_random_states: [0, 1, 2, 3, 4]
+
+tracking:
+  enabled: true
+  upload_results: false
+  entity: popari
+  project: revisions
+
+runtime:
+  device: cuda
+  dtype: float64
+  verbose: 1
+
+popari_common:
+  model:
+    K: 11
+    initialization_method: leiden_fast
+    lambda_Sigma_x_inv: 1.0e-4
+  training:
+    spatial_preiterations: 0
+
+methods:
+  popari:
+    label: Popari
+    backend: popari
+    expected_results: [level_0.h5ad]
+    model:
+      groups: disjoint
+      regularization_groups:
+        progenitor: [progenitor_0, progenitor_1, progenitor_2, progenitor_3, progenitor_4]
+        layer: [layer_0, layer_1, layer_2, layer_3, layer_4]
+      lambda_Sigma_bar: 1.0e-4
+    training:
+      nmf_iterations: 10
+      iterations: 200
+
+  nmf:
+    label: NMF
+    backend: popari
+    expected_results: [level_0.h5ad]
+    model:
+      groups: null
+      regularization_groups: null
+      lambda_Sigma_bar: 0
+    training:
+      nmf_iterations: 500
+      iterations: 0
+
+  spicemix-j:
+    label: SpiceMix-J
+    backend: popari
+    expected_results: [level_0.h5ad]
+    model:
+      groups: null
+      regularization_groups: null
+      lambda_Sigma_bar: 0
+    training:
+      nmf_iterations: 10
+      iterations: 200
+
+  spicemix-d:
+    label: SpiceMix-D
+    backend: popari
+    expected_results: [level_0.h5ad]
+    model:
+      groups: disjoint
+      regularization_groups: null
+      lambda_Sigma_bar: 0
+    training:
+      nmf_iterations: 10
+      iterations: 200
+
+  stamp:
+    label: STAMP
+    backend: stamp
+    expected_results: [result.h5ad]
+    model:
+      K: 11
+      counts_layer: counts
+      batch_key: batch
+      gene_likelihood: nb
+    training:
+      max_epochs: 200
+      min_epochs: 50
+      learning_rate: 1.0e-2
+      batch_size: 256
+
+  inspire:
+    label: INSPIRE
+    backend: inspire
+    expected_results: [output.h5ad]
+    model:
+      n_spatial_factors: 11
+      n_training_steps: 5000

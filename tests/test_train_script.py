@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -41,6 +42,8 @@ class FakeTrainer:
 
 def mock_training(monkeypatch):
     model = Mock()
+    model.adata = SimpleNamespace(n_obs=12, n_vars=5, uns={})
+    model.replicate_names = ("sample_1", "sample_2")
     model.materialize_results.return_value = {0: Mock()}
     model_constructor = Mock(return_value=model)
     trainer = FakeTrainer()
@@ -140,6 +143,9 @@ def test_train_from_config_configures_wandb_tracking(tmp_path, monkeypatch):
     assert trainer_kwargs["use_wandb"] is True
     assert wandb_kwargs["entity"] == "popari"
     assert wandb_kwargs["project"] == "revisions"
+    assert len(wandb_kwargs["id"]) == 32
+    assert wandb_kwargs["id"] != result_path.name
+    assert "resume" not in wandb_kwargs
     assert "enabled" not in wandb_kwargs
     assert "upload_results" not in wandb_kwargs
     assert wandb_kwargs["config"]["model"]["K"] == 10
@@ -187,6 +193,25 @@ def test_result_config_hash_excludes_tracking_verbosity_and_output_directory():
         "output_dir=second",
         "tracking.enabled=true",
         "tracking.upload_results=true",
+        "overwrite=true",
+    )
+
+    first_result = train_script.select_minimal_config(first, train_script.RESULT_CONFIG_KEYS)
+    second_result = train_script.select_minimal_config(second, train_script.RESULT_CONFIG_KEYS)
+
+    assert train_script.hash_config(first_result) == train_script.hash_config(second_result)
+
+
+def test_result_config_hash_excludes_benchmark_identity():
+    first = compose_train_config(
+        "data.dataset_path=/path/to/input.h5ad",
+        "model.K=10",
+        "+benchmark.name=benchmark-v1",
+    )
+    second = compose_train_config(
+        "data.dataset_path=/path/to/input.h5ad",
+        "model.K=10",
+        "+benchmark.name=benchmark-v2",
     )
 
     first_result = train_script.select_minimal_config(first, train_script.RESULT_CONFIG_KEYS)
@@ -254,6 +279,31 @@ def test_train_from_config_rejects_incomplete_result_directory(tmp_path, monkeyp
 
     with pytest.raises(FileExistsError, match="Incomplete result directory already exists"):
         train_script.train_from_config(config)
+
+
+def test_train_from_config_overwrites_exact_result_directory(tmp_path, monkeypatch):
+    model_constructor, trainer_constructor, _, _, _ = mock_training(monkeypatch)
+    config = compose_train_config(
+        "data.dataset_path=/path/to/input.h5ad",
+        "model.K=10",
+        f"output_dir={tmp_path}",
+    )
+    result_directory = train_script.train_from_config(config)
+    stale_file = result_directory / "stale.txt"
+    stale_file.touch()
+
+    overwrite_config = compose_train_config(
+        "data.dataset_path=/path/to/input.h5ad",
+        "model.K=10",
+        f"output_dir={tmp_path}",
+        "overwrite=true",
+    )
+    overwritten_directory = train_script.train_from_config(overwrite_config)
+
+    assert overwritten_directory == result_directory
+    assert not stale_file.exists()
+    assert model_constructor.call_count == 2
+    assert trainer_constructor.call_count == 2
 
 
 def test_train_from_config_rejects_relative_dataset_path(tmp_path, monkeypatch):

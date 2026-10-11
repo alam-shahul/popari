@@ -2,6 +2,7 @@
 
 import argparse
 import importlib
+import uuid
 from pathlib import Path
 
 import anndata as ad
@@ -81,6 +82,8 @@ def run_tracked_stamp(
     wandb_group: str | None = None,
     benchmark_name: str | None = None,
     dataset_id: str | None = None,
+    model_random_state: int | None = None,
+    config_uuid: str | None = None,
     **training_kwargs,
 ) -> Path:
     """Train STAMP or reuse a local result while recording its location."""
@@ -92,7 +95,9 @@ def run_tracked_stamp(
             "name": benchmark_name,
             "method": "STAMP",
             "dataset_id": dataset_id,
+            "model_random_state": model_random_state,
         },
+        "config_uuid": config_uuid,
         "data": {"dataset_path": str(dataset_path)},
         "model": {"K": training_kwargs.get("n_topics", 20)},
         "training": training_kwargs,
@@ -107,9 +112,11 @@ def run_tracked_stamp(
             project=wandb_project,
             group=wandb_group,
             config=config,
+            id=uuid.uuid4().hex,
         )
 
-    cache_hit = result_path.exists()
+    overwrite = bool(training_kwargs.get("overwrite", False))
+    cache_hit = result_path.exists() and not overwrite
     try:
         if not cache_hit:
             train_stamp(dataset_path, result_path, **training_kwargs)
@@ -117,6 +124,7 @@ def run_tracked_stamp(
             run.summary.update(
                 {
                     "cache_hit": cache_hit,
+                    "config_uuid": config_uuid,
                     "result_directory": str(result_path.parent),
                     "result_path": str(result_path),
                 },
@@ -219,6 +227,8 @@ def main() -> None:
     parser.add_argument("--wandb-group")
     parser.add_argument("--benchmark-name")
     parser.add_argument("--dataset-id")
+    parser.add_argument("--model-random-state", type=int)
+    parser.add_argument("--config-uuid")
     args = parser.parse_args()
     output = run_tracked_stamp(**vars(args))
     print(f"Saved STAMP result: {output}")

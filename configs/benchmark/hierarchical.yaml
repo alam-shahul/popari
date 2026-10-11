@@ -1,0 +1,107 @@
+# @package _global_
+
+name: hierarchical-cortex-k9-v1
+model_random_states: [0, 1, 2, 3, 4]
+
+tracking:
+  enabled: true
+  upload_results: false
+  entity: popari
+  project: revisions
+
+runtime:
+  device: cuda
+  dtype: float64
+  verbose: 1
+
+popari_common:
+  model:
+    K: 9
+    initialization_method: leiden_fast
+    groups: null
+    regularization_groups: null
+    lambda_Sigma_x_inv: 1.0e-4
+    downsampling_method: grid
+    binning_downsample_rate: 0.2
+  training: {}
+
+methods:
+  popari-h:
+    label: Popari-H
+    backend: popari
+    expected_results: [level_0.h5ad, level_1.h5ad]
+    model:
+      hierarchical_levels: 2
+      lambda_Sigma_bar: 1.0e-3
+    training:
+      nmf_iterations: 10
+      spatial_preiterations: 50
+      iterations: 200
+
+  nmf-h:
+    label: NMF-H
+    backend: popari
+    expected_results: [level_0.h5ad, level_1.h5ad]
+    model:
+      hierarchical_levels: 2
+      lambda_Sigma_x_inv: 0
+      lambda_Sigma_bar: 0
+    training:
+      nmf_iterations: 200
+      spatial_preiterations: 0
+      iterations: 0
+
+  nmf:
+    label: NMF
+    backend: popari
+    expected_results: [level_0.h5ad]
+    model:
+      hierarchical_levels: 1
+      lambda_Sigma_x_inv: 0
+      lambda_Sigma_bar: 0
+    training:
+      nmf_iterations: 200
+      spatial_preiterations: 0
+      iterations: 0
+
+  spicemix:
+    label: SpiceMix
+    backend: popari
+    expected_results: [level_0.h5ad]
+    model:
+      hierarchical_levels: 1
+      lambda_Sigma_bar: 0
+    training:
+      nmf_iterations: 5
+      spatial_preiterations: 200
+      iterations: 0
+
+  stamp:
+    label: STAMP
+    backend: stamp
+    expected_results: [result.h5ad]
+    model:
+      K: 9
+      counts_layer: counts
+      batch_key: batch
+      gene_likelihood: nb
+    training:
+      max_epochs: 200
+      min_epochs: 50
+      learning_rate: 1.0e-2
+      batch_size: 256
+
+  nsf:
+    label: NSF
+    backend: nsf
+    expected_results: [result.h5ad]
+    model:
+      n_factors: 9
+      counts_layer: counts
+      likelihood: poi
+      initialization_shrinkage: 0.3
+    training:
+      learning_rate: 1.0e-3
+      max_epochs: 5000
+      status_frequency: 50
+      posterior_samples: 10000

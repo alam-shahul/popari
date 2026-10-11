@@ -1,0 +1,18 @@
+defaults:
+  - experiment: hierarchical
+  - _self_
+  - override hydra/job_logging: disabled
+
+method: ???
+task_index: null
+inspire_repo: /work/magroup/shahula/spatiotemporal_transcriptomics_integration/INSPIRE
+nsf_repo: /work/magroup/shahula/spatiotemporal_transcriptomics_integration/spatial-factorization-py
+overwrite: false
+dry_run: false
+
+hydra:
+  job:
+    chdir: false
+  output_subdir: null
+  run:
+    dir: .

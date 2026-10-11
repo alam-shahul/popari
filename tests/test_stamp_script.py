@@ -1,3 +1,4 @@
+import json
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -164,3 +165,33 @@ def test_tracked_stamp_reuses_local_result_and_records_path(tmp_path, monkeypatc
     config = wandb.init.call_args.kwargs["config"]
     assert config["benchmark"]["method"] == "STAMP"
     assert config["model"]["K"] == 11
+
+
+def test_tracked_stamp_overwrites_existing_result(tmp_path, monkeypatch):
+    result_path = tmp_path / "stamp" / "result.h5ad"
+    result_path.parent.mkdir()
+    result_path.touch()
+    run = Mock()
+    run.summary = {}
+    wandb = SimpleNamespace(init=Mock(return_value=run))
+    monkeypatch.setitem(sys.modules, "wandb", wandb)
+    train_stamp = Mock(return_value=result_path)
+    monkeypatch.setattr(run_stamp, "train_stamp", train_stamp)
+
+    run_stamp.run_tracked_stamp(
+        tmp_path / "input.h5ad",
+        result_path,
+        n_topics=11,
+        overwrite=True,
+        use_wandb=True,
+        wandb_entity="popari",
+        wandb_project="revisions",
+        config_uuid="canonical-id",
+    )
+
+    train_stamp.assert_called_once()
+    assert train_stamp.call_args.kwargs["overwrite"] is True
+    assert run.summary["cache_hit"] is False
+    assert len(wandb.init.call_args.kwargs["id"]) == 32
+    assert wandb.init.call_args.kwargs["id"] != "canonical-id"
+    assert wandb.init.call_args.kwargs["config"]["config_uuid"] == "canonical-id"

@@ -1,4 +1,4 @@
-import hashlib
+import shutil
 import sys
 import uuid
 from pathlib import Path
@@ -9,20 +9,14 @@ from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from tqdm.auto import tqdm
 
+from popari.config import POPARRI_RESULT_CONFIG_KEYS, hash_config, select_minimal_config
 from popari.io import save_anndata_hierarchy
 from popari.model import Popari
 from popari.schema import SCHEMA_VERSION
 from popari.train import Trainer
 from popari.wandb_util import log_popari_results
 
-RESULT_CONFIG_KEYS = (
-    "data",
-    "model",
-    "training",
-    "dtype",
-    "initial_device",
-    "torch_device",
-)
+RESULT_CONFIG_KEYS = POPARRI_RESULT_CONFIG_KEYS
 
 
 def configure_logging(verbose: int) -> None:
@@ -37,25 +31,8 @@ def configure_logging(verbose: int) -> None:
     )
 
 
-def select_minimal_config(config: DictConfig, keys: tuple[str, ...]) -> DictConfig:
-    """Select the configuration values that determine a trained result."""
-
-    selected = OmegaConf.create({})
-    for key in keys:
-        OmegaConf.update(selected, key, OmegaConf.select(config, key), merge=True)
-    return selected
-
-
-def hash_config(config: DictConfig) -> str:
-    """Return a deterministic UUID for a resolved configuration."""
-
-    serialized = OmegaConf.to_yaml(config, resolve=True, sort_keys=True)
-    digest = hashlib.md5(serialized.encode(), usedforsecurity=False).hexdigest()
-    return str(uuid.UUID(digest))
-
-
 def _record_cache_hit(wandb_kwargs: dict, config_uuid: str, result_directory: Path) -> None:
-    """Record a completed local result for the W&B-assigned run."""
+    """Register a completed local result under its canonical W&B run."""
 
     import wandb
 
@@ -107,8 +84,12 @@ def train_from_config(config: DictConfig) -> Path:
         wandb_kwargs.pop("upload_results")
         wandb_kwargs = {key: value for key, value in wandb_kwargs.items() if value is not None}
         wandb_kwargs["config"] = OmegaConf.to_container(resolved_config, resolve=True)
+        wandb_kwargs["id"] = uuid.uuid4().hex
 
     expected_results = [result_directory / f"level_{level}.h5ad" for level in range(config.model.hierarchical_levels)]
+    if config.overwrite and result_directory.exists():
+        logger.info("Removing cached Popari result at {}", result_directory)
+        shutil.rmtree(result_directory)
     if result_directory.exists():
         if all(path.is_file() for path in expected_results):
             logger.info("Using cached Popari result at {}", result_directory)

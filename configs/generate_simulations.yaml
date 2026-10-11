@@ -3,7 +3,8 @@ defaults:
   - _self_
   - override hydra/job_logging: disabled
 
-output_dir: ../data/synthetic_cortex/generated_simulations
+output_root: ../data/synthetic_cortex/generated_simulations
+output_dir: ${output_root}/sig_y_scale_${simulation.sig_y_scale}
 verbose: 1
 
 hydra:

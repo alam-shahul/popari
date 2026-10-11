@@ -1,0 +1,8 @@
+# @package _global_
+
+defaults:
+  - /benchmark: joint_improvement
+  - _self_
+
+data_root: /work/magroup/shahula/spatiotemporal_transcriptomics_integration/data/synthetic_cortex/joint_improvement_n20/sig_y_scale_1.0
+result_root: /work/magroup/shahula/spatiotemporal_transcriptomics_integration/data/synthetic_cortex/joint_improvement_n20_results_k11
