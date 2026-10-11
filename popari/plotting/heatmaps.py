@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Optional
 
 import anndata as ad
@@ -15,7 +15,8 @@ from matplotlib.axes import Axes
 from matplotlib.colors import Normalize
 from matplotlib.ticker import FixedLocator
 from scipy.cluster.hierarchy import dendrogram, leaves_list, linkage
-from scipy.spatial.distance import pdist, squareform
+from scipy.optimize import linear_sum_assignment
+from scipy.spatial.distance import cdist, pdist, squareform
 
 from popari.plotting._samples import resolve_samples
 from popari.plotting.utils import setup_squarish_axes
@@ -192,14 +193,97 @@ def matrix_heatmap(
     return fig
 
 
-def sample_to_sample_matrix_distance_heatmap(matrices: Mapping[str, np.ndarray]):
-    """Cluster samples by correlation distance between flattened matrices.
+def factor_matching_heatmap(
+    first_embeddings,
+    second_embeddings,
+    *,
+    first_labels=None,
+    second_labels=None,
+    ax: Axes | None = None,
+    cmap: str = "viridis",
+    colorbar: bool = True,
+    **heatmap_kwargs,
+):
+    """Match and compare two sets of factors by observation correlation.
 
-    This visualization uses Ward linkage over correlation distances as a
-    heuristic clustering of sample-level matrix patterns.
+    Both inputs must have shape ``(num_factors, num_observations)`` and the
+    same number of factors. The second factor set is reordered using a
+    minimum-cost Hungarian assignment over correlation distance.
+
+    Args:
+        first_embeddings: First factor-by-observation matrix.
+        second_embeddings: Second factor-by-observation matrix.
+        first_labels: Labels for factors in the first matrix.
+        second_labels: Labels for factors in the second matrix before matching.
+        ax: Optional axis on which to draw the heatmap.
+        cmap: Heatmap colormap.
+        colorbar: Whether to draw a colorbar.
+        **heatmap_kwargs: Additional arguments passed to :func:`matrix_heatmap`.
+
+    Returns:
+        The figure and the indices that reorder the second factor set.
+
+    """
+
+    first_embeddings = np.asarray(first_embeddings)
+    second_embeddings = np.asarray(second_embeddings)
+    if first_embeddings.ndim != 2 or second_embeddings.ndim != 2:
+        raise ValueError("Factor embeddings must be two-dimensional matrices.")
+    if first_embeddings.shape != second_embeddings.shape:
+        raise ValueError("Factor embedding matrices must have the same shape.")
+
+    correlation_distance = cdist(first_embeddings, second_embeddings, metric="correlation")
+    if not np.isfinite(correlation_distance).all():
+        raise ValueError("Factor correlations are undefined for constant or non-finite embeddings.")
+
+    first_order, second_order = linear_sum_assignment(correlation_distance)
+    expected_first_order = np.arange(first_embeddings.shape[0])
+    if not np.array_equal(first_order, expected_first_order):
+        raise RuntimeError("Hungarian assignment did not cover every factor in the first matrix.")
+
+    if first_labels is None:
+        first_labels = [f"factor_{index}" for index in expected_first_order]
+    if second_labels is None:
+        second_labels = [f"factor_{index}" for index in range(second_embeddings.shape[0])]
+    if len(first_labels) != first_embeddings.shape[0] or len(second_labels) != second_embeddings.shape[0]:
+        raise ValueError("Factor label counts must match the number of factors.")
+
+    correlation = 1 - correlation_distance[:, second_order]
+    figure = matrix_heatmap(
+        correlation,
+        ax=ax,
+        cmap=cmap,
+        colorbar=colorbar,
+        colorbar_label="Pearson correlation",
+        xticklabels=np.asarray(second_labels)[second_order],
+        yticklabels=first_labels,
+        **heatmap_kwargs,
+    )
+    plot_ax = figure.axes[0] if ax is None else ax
+    plot_ax.set(xlabel="Matched second factor", ylabel="First factor")
+    return figure, second_order
+
+
+def sample_to_sample_matrix_distance_heatmap(
+    matrices: Mapping[str, np.ndarray],
+    *,
+    metric: str | Callable = "correlation",
+    linkage_method: str = "ward",
+):
+    """Cluster samples by distances between flattened matrices.
+
+    The defaults preserve the original visualization, which uses Ward linkage
+    over correlation distances as a heuristic clustering of sample-level
+    matrix patterns. For non-Euclidean metrics, ``"average"`` or ``"complete"``
+    linkage generally has a clearer mathematical interpretation than Ward
+    linkage.
 
     Args:
         matrices: Mapping from sample names to equally shaped matrices.
+        metric: Distance metric accepted by :func:`scipy.spatial.distance.pdist`,
+            or a callable distance function.
+        linkage_method: Linkage method accepted by
+            :func:`scipy.cluster.hierarchy.linkage`.
 
     Returns:
         The figure and the dictionary returned by
@@ -210,10 +294,10 @@ def sample_to_sample_matrix_distance_heatmap(matrices: Mapping[str, np.ndarray])
     sample_names = tuple(matrices)
     num_samples = len(sample_names)
     features = [np.asarray(matrices[sample]).flatten() for sample in sample_names]
-    distances = pdist(features, metric="correlation")
+    distances = pdist(features, metric=metric)
     distance_matrix = squareform(distances)
 
-    linkage_matrix = linkage(distances, method="ward")
+    linkage_matrix = linkage(distances, method=linkage_method)
     sample_order = leaves_list(linkage_matrix)
     reordered_distance_matrix = distance_matrix[sample_order][:, sample_order]
 

@@ -262,6 +262,42 @@ def test_matrix_heatmap_draws_default_cell_grid():
         _close_figures(figure)
 
 
+def test_factor_matching_heatmap_reorders_second_factor_set():
+    first_embeddings = np.array(
+        [
+            [0.0, 1.0, 2.0, 3.0],
+            [3.0, 1.0, 0.0, 2.0],
+            [1.0, 3.0, 2.0, 0.0],
+        ],
+    )
+    second_order = np.array([2, 0, 1])
+    second_embeddings = first_embeddings[np.argsort(second_order)]
+
+    figure, matched_order = pl.factor_matching_heatmap(
+        first_embeddings,
+        second_embeddings,
+        first_labels=["m0", "m1", "m2"],
+        second_labels=["t0", "t1", "t2"],
+        colorbar=False,
+    )
+
+    try:
+        np.testing.assert_array_equal(matched_order, second_order)
+        axis = figure.axes[0]
+        np.testing.assert_allclose(axis.collections[0].get_array(), np.corrcoef(first_embeddings))
+        assert [label.get_text() for label in axis.get_xticklabels()] == ["t2", "t0", "t1"]
+        assert [label.get_text() for label in axis.get_yticklabels()] == ["m0", "m1", "m2"]
+        assert axis.get_xlabel() == "Matched second factor"
+        assert axis.get_ylabel() == "First factor"
+    finally:
+        _close_figures(figure)
+
+
+def test_factor_matching_heatmap_rejects_incompatible_shapes():
+    with pytest.raises(ValueError, match="same shape"):
+        pl.factor_matching_heatmap(np.ones((2, 3)), np.ones((2, 4)))
+
+
 def test_sample_to_sample_matrix_distance_heatmap_matches_existing_clustering():
     matrices = {
         "sample_0": np.array([[0.0, 1.0], [2.0, 4.0]]),
@@ -287,6 +323,32 @@ def test_sample_to_sample_matrix_distance_heatmap_matches_existing_clustering():
         assert all(not spine.get_visible() for spine in heatmap_ax.spines.values())
         assert dendrogram_result["ivl"] == expected_names
         assert len(dendrogram_result["leaves_color_list"]) == len(matrices)
+    finally:
+        _close_figures(figure)
+
+
+def test_sample_to_sample_matrix_distance_heatmap_accepts_metric_and_linkage():
+    matrices = {
+        "sample_0": np.array([[0.0, 1.0], [2.0, 4.0]]),
+        "sample_1": np.array([[0.0, 2.0], [1.0, 3.0]]),
+        "sample_2": np.array([[4.0, 1.0], [0.0, 2.0]]),
+        "sample_3": np.array([[3.0, 0.0], [2.0, 1.0]]),
+    }
+    features = np.stack([matrix.flatten() for matrix in matrices.values()])
+    distances = pdist(features, metric="cosine")
+    expected_order = leaves_list(linkage(distances, method="average"))
+    expected_distances = squareform(distances)[expected_order][:, expected_order]
+
+    figure, dendrogram_result = pl.sample_to_sample_matrix_distance_heatmap(
+        matrices,
+        metric="cosine",
+        linkage_method="average",
+    )
+
+    try:
+        plotted_distances = figure.axes[0].images[0].get_array()
+        np.testing.assert_allclose(plotted_distances.data, expected_distances)
+        assert dendrogram_result["leaves"] == expected_order.tolist()
     finally:
         _close_figures(figure)
 
@@ -647,6 +709,72 @@ def test_all_embeddings_uses_column_titles_and_sample_row_labels(monkeypatch):
         _close_figures(figure)
 
 
+def test_all_embeddings_uses_custom_column_names_only_as_display_labels(monkeypatch):
+    dataset = _multisample_spatial_dataset()
+    dataset.obsm["X"] = np.arange(16, dtype=float).reshape(8, 2)
+    colors = []
+
+    def fake_spatial_scatter(*args, **kwargs):
+        colors.append(kwargs["color"])
+
+    monkeypatch.setattr("popari.plotting.spatial.sq.pl.spatial_scatter", fake_spatial_scatter)
+
+    figure = pl.all_embeddings(dataset, column_names=["First factor", "Second factor"])
+
+    try:
+        axes = np.asarray(figure.axes).reshape(2, 2)
+        assert colors == ["m_0", "m_1", "m_0", "m_1"]
+        assert [axis.get_title() for axis in axes[0]] == ["First factor", "Second factor"]
+    finally:
+        _close_figures(figure)
+
+
+def test_all_embeddings_transposes_samples_and_embedding_dimensions(monkeypatch):
+    dataset = _multisample_spatial_dataset()
+    dataset.obsm["X"] = np.arange(24, dtype=float).reshape(8, 3)
+    monkeypatch.setattr("popari.plotting.spatial.sq.pl.spatial_scatter", lambda *args, **kwargs: None)
+
+    figure = pl.all_embeddings(
+        dataset,
+        column_names=["First", "Second", "Third"],
+        transpose=True,
+    )
+
+    try:
+        axes = np.asarray(figure.axes).reshape(3, 2)
+        assert [axis.get_title() for axis in axes[0]] == ["sample_a", "sample_b"]
+        assert all(not axis.get_title() for axis in axes[1:].flat)
+        assert [axis.get_ylabel() for axis in axes[:, 0]] == ["First", "Second", "Third"]
+        assert all(not axis.get_ylabel() for axis in axes[:, 1])
+    finally:
+        _close_figures(figure)
+
+
+def test_all_embeddings_transpose_uses_predefined_axes(monkeypatch):
+    dataset = _multisample_spatial_dataset()
+    dataset.obsm["X"] = np.arange(16, dtype=float).reshape(8, 2)
+    calls = []
+
+    def fake_spatial_scatter(*args, **kwargs):
+        calls.append((kwargs["color"], kwargs["library_id"], kwargs["ax"]))
+
+    monkeypatch.setattr("popari.plotting.spatial.sq.pl.spatial_scatter", fake_spatial_scatter)
+    figure, axes = plt.subplots(2, 2)
+
+    returned_figure = pl.all_embeddings(dataset, transpose=True, axes=axes)
+
+    try:
+        assert returned_figure is figure
+        assert calls == [
+            ("m_0", "sample_a", axes[0, 0]),
+            ("m_1", "sample_a", axes[1, 0]),
+            ("m_0", "sample_b", axes[0, 1]),
+            ("m_1", "sample_b", axes[1, 1]),
+        ]
+    finally:
+        _close_figures(figure)
+
+
 def test_in_situ_supports_continuous_observation_values():
     dataset = ad.AnnData(
         X=np.ones((4, 1)),
@@ -758,9 +886,11 @@ def _multisample_spatial_dataset():
 def test_in_situ_restores_publication_plotting_defaults(monkeypatch):
     dataset = _multisample_spatial_dataset()
     captured = {}
+    previous_vector_friendly = sc.settings._vector_friendly
 
     def fake_spatial_scatter(adata, **kwargs):
         captured.update(kwargs)
+        captured["vector_friendly"] = sc.settings._vector_friendly
 
     monkeypatch.setattr("popari.plotting.spatial.sq.pl.spatial_scatter", fake_spatial_scatter)
 
@@ -770,16 +900,21 @@ def test_in_situ_restores_publication_plotting_defaults(monkeypatch):
         color="domain",
         edges_width=0,
         size=2,
+        rasterized=False,
         shape=None,
     )
 
     try:
         assert captured["size"] == pytest.approx(2 * 5000 / 4)
         assert captured["legend_fontsize"] == "xx-small"
+        assert captured["vector_friendly"] is False
+        assert "rasterized" not in captured
         expected_colors = np.asarray(sc.pl.palettes.godsnot_102)[[0, -1]]
         np.testing.assert_array_equal(captured["palette"].colors, expected_colors)
     finally:
         _close_figures(figure)
+
+    assert sc.settings._vector_friendly is previous_vector_friendly
 
 
 def test_in_situ_preserves_global_categories_while_squidpy_facets_samples(monkeypatch):
@@ -828,6 +963,27 @@ def test_in_situ_facets_selected_samples_with_total_figure_size():
             assert norms
             assert all(norm.vmin == pytest.approx(0.0) for norm in norms)
             assert all(norm.vmax == pytest.approx(13.0) for norm in norms)
+    finally:
+        _close_figures(figure)
+
+
+def test_in_situ_uses_predefined_axes():
+    dataset = _multisample_spatial_dataset()
+    figure, axes = plt.subplots(1, 2, figsize=(8, 3))
+
+    returned_figure = pl.in_situ(
+        dataset,
+        samples=["sample_b", "sample_a"],
+        color="distance",
+        axes=axes,
+        edges_width=0,
+        colorbar=False,
+        shape=None,
+    )
+
+    try:
+        assert returned_figure is figure
+        assert [axis.get_title() for axis in axes] == ["sample_b", "sample_a"]
     finally:
         _close_figures(figure)
 
@@ -1142,3 +1298,16 @@ def test_set_notebook_mode_configures_plotting_and_warnings():
         matplotlib.rcParams["pdf.fonttype"] = original_fonttype
         matplotlib.rcParams["axes.grid"] = original_axes_grid
         sc.set_figure_params(vector_friendly=original_vector_friendly)
+
+
+def test_rasterize_scatter_groups_points_with_opaque_axes_background():
+    figure, axes = plt.subplots(1, 2)
+    collections = [axis.scatter([0, 1], [1, 0]) for axis in axes]
+
+    pl.rasterize_scatter(axes)
+
+    for axis, collection in zip(axes, collections, strict=True):
+        assert axis.get_rasterization_zorder() == 0
+        assert collection.get_zorder() == -1
+        assert any(patch.get_zorder() == -2 for patch in axis.patches)
+    plt.close(figure)

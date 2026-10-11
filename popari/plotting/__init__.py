@@ -16,6 +16,7 @@ from popari.plotting.gene_sets import (
 from popari.plotting.heatmaps import (
     category_marker_heatmap,
     confusion_matrix,
+    factor_matching_heatmap,
     matrix_heatmap,
     matrix_heatmap_panel,
     multigroup_heatmap,
@@ -25,7 +26,7 @@ from popari.plotting.heatmaps import (
     spatial_affinity_heatmap,
 )
 from popari.plotting.interactions import affinity_difference, edge_interactions, edge_interactions_panel
-from popari.plotting.settings import set_notebook_mode
+from popari.plotting.settings import rasterize_scatter, set_notebook_mode
 from popari.plotting.spatial import (
     all_embeddings,
     clusters_to_categories,
@@ -50,6 +51,7 @@ __all__ = [
     plot_metagene_gene_set_aurocs.__name__,
     category_marker_heatmap.__name__,
     confusion_matrix.__name__,
+    factor_matching_heatmap.__name__,
     matrix_heatmap.__name__,
     matrix_heatmap_panel.__name__,
     multigroup_heatmap.__name__,
@@ -71,5 +73,6 @@ __all__ = [
     affinity_magnitude_vs_difference.__name__,
     matrix_trend_dotplot.__name__,
     normalized_affinity_trends.__name__,
+    rasterize_scatter.__name__,
     setup_squarish_axes.__name__,
 ]

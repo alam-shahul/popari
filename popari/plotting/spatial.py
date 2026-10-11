@@ -118,6 +118,7 @@ def in_situ(
     *,
     samples: str | Sequence[str] | None = None,
     color="leiden",
+    axes: Axes | Sequence[Axes] | None = None,
     figsize=None,
     **spatial_kwargs,
 ):
@@ -130,7 +131,8 @@ def in_situ(
         adata: Unified multisample AnnData object.
         samples: Sample names to plot. By default, plot every sample.
         color: Key in ``obs`` containing categorical or continuous values.
-        figsize: Size of the complete figure.
+        axes: Predefined axes with one axis per selected sample.
+        figsize: Size of the complete figure when creating axes.
         **spatial_kwargs: Additional arguments for Squidpy's spatial scatter plot.
 
     """
@@ -142,13 +144,22 @@ def in_situ(
     spatial_kwargs.pop("joint", None)
 
     dpi = spatial_kwargs.pop("dpi", 100)
-    fig, axes = setup_squarish_axes(
-        len(selected_samples),
-        sharex=spatial_kwargs.pop("sharex", False),
-        sharey=spatial_kwargs.pop("sharey", False),
-        dpi=dpi,
-        figsize=figsize,
-    )
+    rasterized = spatial_kwargs.pop("rasterized", None)
+    if axes is None:
+        fig, axes = setup_squarish_axes(
+            len(selected_samples),
+            sharex=spatial_kwargs.pop("sharex", False),
+            sharey=spatial_kwargs.pop("sharey", False),
+            dpi=dpi,
+            figsize=figsize,
+        )
+    else:
+        spatial_kwargs.pop("sharex", None)
+        spatial_kwargs.pop("sharey", None)
+        axes = np.asarray(axes, dtype=object)
+        fig = axes.flat[0].get_figure()
+    if axes.size < len(selected_samples):
+        raise ValueError("axes must provide at least one axis per selected sample.")
     for index in range(len(selected_samples), axes.size):
         axes.flat[index].axis("off")
 
@@ -197,22 +208,28 @@ def in_situ(
     # Squidpy subsets each library before assigning categorical colors. Keep
     # globally defined categories so a category missing from one sample does
     # not shift the colors of every subsequent category in the palette.
-    with ad.settings.override(remove_unused_categories=False):
-        sq.pl.spatial_scatter(
-            adata,
-            shape=shape,
-            color=color,
-            library_key=library_key,
-            library_id=list(selected_samples),
-            connectivity_key=connectivity_key,
-            edges_width=edges_width,
-            size=size,
-            palette=palette,
-            legend_fontsize=legend_fontsize,
-            ax=selected_axes,
-            fig=fig,
-            **spatial_kwargs,
-        )
+    previous_vector_friendly = sc.settings._vector_friendly
+    if rasterized is not None:
+        sc.settings._vector_friendly = rasterized
+    try:
+        with ad.settings.override(remove_unused_categories=False):
+            sq.pl.spatial_scatter(
+                adata,
+                shape=shape,
+                color=color,
+                library_key=library_key,
+                library_id=list(selected_samples),
+                connectivity_key=connectivity_key,
+                edges_width=edges_width,
+                size=size,
+                palette=palette,
+                legend_fontsize=legend_fontsize,
+                ax=selected_axes,
+                fig=fig,
+                **spatial_kwargs,
+            )
+    finally:
+        sc.settings._vector_friendly = previous_vector_friendly
 
     return fig
 
@@ -324,18 +341,22 @@ def all_embeddings(
     column_names: Sequence[str] | None = None,
     *,
     samples: str | Sequence[str] | None = None,
+    transpose: bool = False,
     axes=None,
     **spatial_kwargs,
 ):
     r"""Plot every embedding dimension in situ across selected samples.
 
-    Rows correspond to samples and columns correspond to embedding dimensions.
+    Rows correspond to samples and columns correspond to embedding dimensions
+    by default. Set ``transpose=True`` to place embedding dimensions in rows
+    and samples in columns.
 
     Args:
         adata: Unified multisample AnnData object.
         embedding_key: Key in ``obsm`` containing cell or spot embeddings.
         column_names: Display names for embedding dimensions.
         samples: Sample names to plot. By default, plot every sample.
+        transpose: Place samples in columns and embedding dimensions in rows.
         axes: A predefined array of axes with one cell per sample and embedding.
         **spatial_kwargs: Additional arguments for Squidpy's spatial scatter plot.
 
@@ -372,9 +393,10 @@ def all_embeddings(
     spatial_kwargs.setdefault("linewidths", 0)
     expected_axes = len(selected_samples) * K
     if axes is None:
+        num_rows, num_columns = (K, len(selected_samples)) if transpose else (len(selected_samples), K)
         fig, axes = plt.subplots(
-            len(selected_samples),
-            K,
+            num_rows,
+            num_columns,
             squeeze=False,
             dpi=dpi,
             figsize=figsize,
@@ -402,12 +424,22 @@ def all_embeddings(
         dataset = adata[sample_axis.indices(sample)]
         extracted = sq.pl.extract(dataset, embedding_key, prefix="m")
         for feature_index, column_name in enumerate(column_names):
-            ax = axes.flat[sample_index * K + feature_index]
+            feature_key = f"m_{feature_index}"
+            axis_index = (
+                feature_index * len(selected_samples) + sample_index if transpose else sample_index * K + feature_index
+            )
+            ax = axes.flat[axis_index]
             vmin, vmax = limits[feature_index]
+            title = sample if transpose and feature_index == 0 else ""
+            if not transpose and sample_index == 0:
+                title = column_name
+            row_label = column_name if transpose and sample_index == 0 else ""
+            if not transpose and feature_index == 0:
+                row_label = sample
             sq.pl.spatial_scatter(
                 extracted,
                 shape=None,
-                color=column_name,
+                color=feature_key,
                 edges_width=edges_width,
                 connectivity_key=connectivity_key,
                 size=size,
@@ -416,13 +448,13 @@ def all_embeddings(
                 vmax=vmax,
                 library_key=sample_axis.sample_key,
                 library_id=sample,
-                title=column_name if sample_index == 0 else "",
+                title=title,
                 ax=ax,
                 **spatial_kwargs,
             )
-            ax.set_title(column_name if sample_index == 0 else "")
+            ax.set_title(title)
             ax.set_xlabel("")
-            ax.set_ylabel(sample if feature_index == 0 else "")
+            ax.set_ylabel(row_label)
             ax.set_xticks([])
             ax.set_yticks([])
     for index in range(expected_axes, axes.size):

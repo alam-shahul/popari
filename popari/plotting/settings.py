@@ -5,6 +5,9 @@ from typing import Literal
 
 import matplotlib
 import scanpy as sc
+from matplotlib.axes import Axes
+from matplotlib.collections import PathCollection
+from matplotlib.patches import Rectangle
 
 
 def set_notebook_mode(mode: Literal["publication", "exploration"] = "exploration") -> None:
@@ -36,4 +39,36 @@ def set_notebook_mode(mode: Literal["publication", "exploration"] = "exploration
         raise ValueError("mode must be 'publication' or 'exploration'.")
 
 
-__all__ = [set_notebook_mode.__name__]
+def rasterize_scatter(axes: Axes | list[Axes]) -> None:
+    """Rasterize scatter points with an opaque background for reliable PDF
+    export.
+
+    Text, legends, ticks, and other artists remain vectorized. Grouping the
+    scatter with its axes background avoids indexed-color soft masks that some
+    PDF editors import incorrectly.
+
+    Args:
+        axes: One axes or an iterable of axes containing scatter collections.
+
+    """
+
+    selected_axes = [axes] if isinstance(axes, Axes) else list(axes)
+    for axis in selected_axes:
+        axis.add_patch(
+            Rectangle(
+                (0, 0),
+                1,
+                1,
+                transform=axis.transAxes,
+                facecolor=axis.get_facecolor(),
+                edgecolor="none",
+                zorder=-2,
+            ),
+        )
+        for collection in axis.collections:
+            if isinstance(collection, PathCollection):
+                collection.set_zorder(-1)
+        axis.set_rasterization_zorder(0)
+
+
+__all__ = [rasterize_scatter.__name__, set_notebook_mode.__name__]

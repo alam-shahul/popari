@@ -2,11 +2,247 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+
 import numpy as np
+import pandas as pd
+import seaborn as sns
 from matplotlib import pyplot as plt
+from matplotlib.ticker import FormatStrFormatter
 
 from popari.plotting import all_embeddings, multireplicate_heatmap, spatial_affinity_heatmap
 from popari.plotting.utils import _highlight_cell
+
+SIMULATION_METHOD_COLORS = {
+    "Popari": "#0173B2",
+    "Popari-H": "#0173B2",
+    "NMF": "#DE8F05",
+    "NMF-H": "#56B4E9",
+    "SpiceMix": "#029E73",
+    "SpiceMix-J": "#029E73",
+    "SpiceMix-D": "#D55E00",
+    "STAMP": "#CC78BC",
+    "INSPIRE": "#CA9161",
+    "NSF": "#949494",
+}
+
+
+def simulation_method_palette(methods: Sequence[str]) -> dict[str, str]:
+    """Return stable benchmark colors for the requested simulation methods."""
+
+    unknown_methods = set(methods) - SIMULATION_METHOD_COLORS.keys()
+    if unknown_methods:
+        names = ", ".join(sorted(unknown_methods))
+        raise ValueError(f"No simulation color is configured for: {names}.")
+    return {method: SIMULATION_METHOD_COLORS[method] for method in methods}
+
+
+def _format_pairwise_ticks(axis):
+    """Use matching two-decimal ticks for pairwise comparison coordinates."""
+
+    lower, upper = axis.get_xlim()
+    span = upper - lower
+    tick_step = 0.05 if span <= 0.25 else 0.1 if span <= 0.5 else 0.2
+    first_tick = np.ceil(lower / tick_step) * tick_step
+    last_tick = np.floor(upper / tick_step) * tick_step
+    ticks = np.arange(first_tick, last_tick + tick_step / 2, tick_step)
+    axis.set_xticks(ticks)
+    axis.set_yticks(ticks)
+    axis.xaxis.set_major_formatter(FormatStrFormatter("%.2f"))
+    axis.yaxis.set_major_formatter(FormatStrFormatter("%.2f"))
+
+
+def _select_estimators(
+    scores: pd.DataFrame,
+    estimator_by_method: Mapping[str, str] | None,
+) -> pd.DataFrame:
+    if estimator_by_method is None:
+        return scores
+    expected = scores["method"].map(estimator_by_method)
+    return scores.loc[scores["estimator"].eq("") | expected.isna() | scores["estimator"].eq(expected)].copy()
+
+
+def plot_simulation_metric_violins(
+    scores: pd.DataFrame,
+    metrics: Mapping[str, str],
+    *,
+    method_order: Sequence[str] | None = None,
+    palette: Mapping[str, object] | None = None,
+    estimator_by_method: Mapping[str, str] | None = None,
+    title: str | None = None,
+    figsize: tuple[float, float] | None = None,
+):
+    """Plot method-wise distributions from summarized simulation scores."""
+
+    required_columns = {"method", "metric", "estimator", "score"}
+    missing_columns = required_columns - set(scores.columns)
+    if missing_columns:
+        names = ", ".join(sorted(missing_columns))
+        raise ValueError(f"Simulation scores are missing required columns: {names}.")
+    if not metrics:
+        raise ValueError("At least one simulation metric is required.")
+
+    selected = _select_estimators(scores, estimator_by_method)
+    if method_order is None:
+        method_order = tuple(dict.fromkeys(selected["method"]))
+    else:
+        method_order = tuple(method_order)
+
+    figure, axes = plt.subplots(
+        1,
+        len(metrics),
+        figsize=figsize or (5.5 * len(metrics), 4),
+        squeeze=False,
+        constrained_layout=True,
+    )
+    legend_axis = axes.flat[-1]
+    for axis, (metric, label) in zip(axes.flat, metrics.items(), strict=True):
+        metric_scores = selected.loc[selected["metric"] == metric].copy()
+        if metric_scores.empty:
+            raise ValueError(f"No scores found for metric {metric!r}.")
+        has_multiple_estimators = metric_scores["estimator"].ne("").any()
+        if has_multiple_estimators and estimator_by_method is None:
+            metric_scores["plot_method"] = np.where(
+                metric_scores["estimator"].eq(""),
+                metric_scores["method"],
+                metric_scores["method"] + " / " + metric_scores["estimator"],
+            )
+            plot_order = [
+                plot_method
+                for method in method_order
+                for plot_method in metric_scores.loc[
+                    metric_scores["method"] == method,
+                    "plot_method",
+                ].drop_duplicates()
+            ]
+            plot_palette = None
+            if palette is not None:
+                plot_palette = {
+                    plot_method: palette[method]
+                    for method, plot_method in metric_scores[["method", "plot_method"]]
+                    .drop_duplicates()
+                    .itertuples(index=False, name=None)
+                }
+        else:
+            metric_scores["plot_method"] = metric_scores["method"]
+            available_methods = set(metric_scores["method"])
+            plot_order = [method for method in method_order if method in available_methods]
+            plot_palette = None if palette is None else {method: palette[method] for method in plot_order}
+        sns.violinplot(
+            data=metric_scores,
+            x="plot_method",
+            y="score",
+            hue="plot_method",
+            order=plot_order,
+            hue_order=plot_order,
+            palette=plot_palette,
+            cut=0,
+            inner="quart",
+            legend=axis is legend_axis,
+            ax=axis,
+        )
+        means = metric_scores.groupby("plot_method", observed=True)["score"].mean()
+        axis.set_xticks(
+            axis.get_xticks(),
+            [f"\N{GREEK SMALL LETTER MU}={means[method]:.2f}" for method in plot_order],
+        )
+        axis.yaxis.set_major_formatter(FormatStrFormatter("%.2f"))
+        axis.tick_params(axis="x", rotation=0)
+        axis.set(xlabel="", ylabel="", title=label)
+        if axis is legend_axis:
+            sns.move_legend(
+                axis,
+                "center left",
+                bbox_to_anchor=(1.02, 0.5),
+                title="Method",
+                frameon=False,
+            )
+    if title is not None:
+        figure.suptitle(title)
+    return figure, axes
+
+
+def plot_pairwise_method_comparison(
+    scores: pd.DataFrame,
+    metrics: Mapping[str, tuple[str, str]],
+    *,
+    primary_method: str,
+    comparison_methods: Sequence[str] | None = None,
+    estimator_by_method: Mapping[str, str] | None = None,
+    pair_columns: Sequence[str] = ("result_id",),
+    palette: Mapping[str, object] | None = None,
+    figsize: tuple[float, float] | None = None,
+):
+    """Compare one method with alternatives across paired simulations."""
+
+    required_columns = {"method", "metric", "estimator", "score", *pair_columns}
+    missing_columns = required_columns - set(scores.columns)
+    if missing_columns:
+        names = ", ".join(sorted(missing_columns))
+        raise ValueError(f"Simulation scores are missing required columns: {names}.")
+    if not metrics:
+        raise ValueError("At least one simulation metric is required.")
+
+    selected = _select_estimators(scores, estimator_by_method)
+    if comparison_methods is None:
+        comparison_methods = tuple(method for method in dict.fromkeys(selected["method"]) if method != primary_method)
+    else:
+        comparison_methods = tuple(comparison_methods)
+    if not comparison_methods:
+        raise ValueError("At least one comparison method is required.")
+
+    figure, axes = plt.subplots(
+        len(metrics),
+        len(comparison_methods),
+        figsize=figsize or (3 * len(comparison_methods), 3 * len(metrics)),
+        squeeze=False,
+        layout="compressed",
+    )
+    for row, (metric, (label, direction)) in enumerate(metrics.items()):
+        if direction not in {"smaller", "larger"}:
+            raise ValueError("Metric direction must be 'smaller' or 'larger'.")
+        metric_scores = selected.loc[selected["metric"] == metric]
+        duplicate_coordinates = [*pair_columns, "method"]
+        if metric_scores.duplicated(duplicate_coordinates).any():
+            raise ValueError(
+                f"Metric {metric!r} has multiple scores per paired method coordinate; "
+                "select one estimator per method.",
+            )
+        paired_scores = metric_scores.pivot(index=list(pair_columns), columns="method", values="score")
+
+        for column, method in enumerate(comparison_methods):
+            axis = axes[row, column]
+            if primary_method not in paired_scores or method not in paired_scores:
+                axis.set_axis_off()
+                axis.set_title(f"{method} (no paired runs)")
+                continue
+            paired = paired_scores[[primary_method, method]].dropna()
+            if paired.empty:
+                axis.set_axis_off()
+                axis.set_title(f"{method} (no paired runs)")
+                continue
+
+            values = paired.to_numpy().ravel()
+            padding = max(np.ptp(values) * 0.05, 1e-9)
+            lower, upper = values.min() - padding, values.max() + padding
+            domain = np.linspace(lower, upper, 100)
+            boundary = upper if direction == "smaller" else lower
+            axis.fill_between(domain, domain, boundary, color="green", alpha=0.15, linewidth=0)
+            axis.scatter(
+                paired[primary_method],
+                paired[method],
+                color=None if palette is None else palette[method],
+                s=24,
+                edgecolors="none",
+                alpha=0.85,
+            )
+            axis.plot(domain, domain, linestyle="--", color="black", linewidth=1)
+            axis.set(xlim=(lower, upper), ylim=(lower, upper), aspect="equal")
+            axis.set_title(method)
+            axis.set_xlabel(primary_method)
+            axis.set_ylabel(label if column == 0 else "")
+            _format_pairwise_ticks(axis)
+    return figure, axes
 
 
 def _sample_result(adata, key: str, sample: str):
@@ -96,6 +332,7 @@ def plot_pairwise_comparison(
             ax.set_aspect("equal", adjustable="box")
             ax.set_xlim([min_score, max_score])
             ax.set_ylim([min_score, max_score])
+            _format_pairwise_ticks(ax)
 
     return overall_fig
 
@@ -332,7 +569,10 @@ def plot_best_affinity_correlation_result(
 
 
 __all__ = [
+    simulation_method_palette.__name__,
+    plot_pairwise_method_comparison.__name__,
     plot_pairwise_comparison.__name__,
+    plot_simulation_metric_violins.__name__,
     plot_best_in_situ_result.__name__,
     plot_best_affinity_correlation_result.__name__,
 ]
