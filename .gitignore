@@ -13,3 +13,34 @@ popari/genes_ncbi_mus_musculus_proteincoding.py
 /docs/.buildinfo
 /artifacts/
 *.out
+
+# Generated experiment outputs and logs
+*.log
+slurm-*.err
+/outputs/
+/multirun/
+/multirun.yaml
+/migration_logs/
+/prof/
+wandb/
+mlruns/
+/mlflow.db
+/mlflow.db-*
+/popari/mlflow/
+/popari/pytest_output.txt
+
+# Generated analysis figures and downloaded artifacts
+/figures/
+/*_figures/
+/refactored_notebooks/*_figures/
+/refactored_notebooks/artifacts/
+/popari/gene2go
+/popari/go-basic.obo
+
+# Local environments and tool caches
+.venv/
+.nox/
+.pytest_cache/
+/dist/
+.RData
+.Rhistory
