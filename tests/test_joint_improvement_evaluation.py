@@ -45,6 +45,94 @@ def test_required_simulation_scores_are_method_specific():
     }
 
 
+def test_required_spatial_simulation_scores_omit_expression_recovery():
+    requirements = evaluation.required_spatial_simulation_scores("Popari")
+
+    assert {row["metric"] for row in requirements} == {
+        "embedding_spatial_wasserstein_mean_matched",
+        "embedding_spatial_wasserstein_worst_matched",
+        "affinity_correlation_swd_matched",
+    }
+    assert {row["estimator"] for row in requirements if row["estimator"]} == {"learned"}
+
+
+def test_required_spatial_mixing_scores_include_every_posthoc_estimator():
+    requirements = evaluation.required_spatial_mixing_contrast_scores("STAMP")
+
+    assert {row["estimator"] for row in requirements} == {
+        "empirical",
+        "pearson",
+        "cosine",
+        "hotspot",
+    }
+    assert {row["metric"] for row in requirements} == {
+        "spatial_mixing_contrast_spearman",
+        "spatial_mixing_target_rank_margin",
+        "spatial_mixing_target_sign_accuracy",
+    }
+
+
+def test_spatial_mixing_contrast_scores_exact_and_reversed_affinities(monkeypatch):
+    categories = ("4", "5", "7", "8", "9")
+    samples = ("spatial_mix_45", "spatial_mix_89")
+    obs = pd.DataFrame(
+        {
+            "batch": pd.Categorical(np.repeat(samples, len(categories)), categories=samples),
+            "cell_type": list(categories) * len(samples),
+        },
+        index=[f"cell-{index}" for index in range(10)],
+    )
+    dataset = ad.AnnData(np.ones((10, 2)), obs=obs)
+    dataset.obsm["X"] = np.tile(np.eye(5), (2, 1))
+    dataset.obsp["adjacency_matrix"] = csr_array(eye(10, format="csr"))
+    dataset.uns[SAMPLE_KEY_KEY] = "batch"
+    dataset.uns[SCHEMA_VERSION_KEY] = SCHEMA_VERSION
+    dataset.uns["scmultisim"] = {"cell_types": list(categories)}
+
+    truth = np.array(
+        [
+            [0, 8, 1, 2, 3],
+            [8, 0, 4, 5, 6],
+            [1, 4, 0, 7, -1],
+            [2, 5, 7, 0, -8],
+            [3, 6, -1, -8, 0],
+        ],
+        dtype=float,
+    )
+    dataset.uns["exact"] = {samples[0]: -truth, samples[1]: np.zeros_like(truth)}
+    dataset.uns["reversed"] = {samples[0]: truth, samples[1]: np.zeros_like(truth)}
+    monkeypatch.setattr(
+        evaluation,
+        "match_categories_to_factors",
+        lambda *args, **kwargs: pd.Series(np.arange(5), index=categories),
+    )
+    monkeypatch.setattr(
+        evaluation,
+        "compute_category_edge_rates",
+        lambda dataset, *, sample, **kwargs: pd.DataFrame(
+            truth if sample == samples[0] else np.zeros_like(truth),
+            index=categories,
+            columns=categories,
+        ),
+    )
+
+    scores = evaluation.evaluate_spatial_mixing_contrast_result(
+        dataset,
+        method="Popari",
+        run_id="run-a",
+        result_id="result-a",
+        random_state=0,
+        affinity_estimators={"exact": "exact", "reversed": "reversed"},
+    )
+    indexed = scores.set_index(["estimator", "metric"])["score"]
+    assert indexed["exact", "spatial_mixing_contrast_spearman"] == pytest.approx(1)
+    assert indexed["reversed", "spatial_mixing_contrast_spearman"] == pytest.approx(-1)
+    assert indexed["exact", "spatial_mixing_target_sign_accuracy"] == 1
+    assert indexed["reversed", "spatial_mixing_target_sign_accuracy"] == 0
+    assert indexed["exact", "spatial_mixing_target_rank_margin"] > 0
+    assert indexed["reversed", "spatial_mixing_target_rank_margin"] < 0
+
+
 def test_column_pearson_penalizes_nearly_constant_factors():
     varying = np.array([[0.0], [1.0], [2.0]])
     nearly_constant = np.array([[1.0], [1.0], [1.0 + np.finfo(float).eps]])
@@ -164,3 +252,46 @@ def test_evaluate_edge_energy_result_records_estimators_and_diagnostics(monkeypa
     similarity = scores[scores["metric"] == "edge_embedding_similarity_auroc"]
     assert similarity["estimator"].tolist() == ["", ""]
     assert similarity["score"].tolist() == [0.65, 0.65]
+
+
+def test_evaluate_spatial_simulation_result_does_not_require_metagenes(monkeypatch):
+    dataset = joint_dataset()
+    del dataset.uns["ground_truth_M"]
+
+    def fake_empirical(dataset, *, output, **kwargs):
+        dataset.uns[output] = {sample: np.eye(2) for sample in dataset.popari.sample_names}
+
+    monkeypatch.setattr(evaluation, "compute_empirical_correlations", fake_empirical)
+    monkeypatch.setattr(
+        evaluation,
+        "all_pairs_spatial_wasserstein",
+        lambda dataset: np.array([[2.0, 0.1], [0.2, 2.0]]),
+    )
+    monkeypatch.setattr(
+        evaluation,
+        "compute_affinity_correlation",
+        lambda dataset, indices, spatial_affinity_key: {"correlation": 0.75},
+    )
+
+    scores = evaluation.evaluate_spatial_simulation_result(
+        dataset,
+        method="Popari",
+        run_id="run-a",
+        result_id="result-a",
+        random_state=3,
+        affinity_estimators={"learned": "Sigma_x_inv"},
+    )
+
+    assert set(scores["metric"]) == {
+        "embedding_spatial_wasserstein_mean_matched",
+        "embedding_spatial_wasserstein_worst_matched",
+        "affinity_correlation_swd_matched",
+    }
+    assert scores.loc[scores["metric"] == "embedding_spatial_wasserstein_worst_matched", "score"].tolist() == [
+        0.2,
+        0.2,
+    ]
+    assert scores.loc[scores["metric"] == "affinity_correlation_swd_matched", "score"].tolist() == [
+        0.75,
+        0.75,
+    ]

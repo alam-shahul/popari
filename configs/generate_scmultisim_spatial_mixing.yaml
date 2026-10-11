@@ -1,0 +1,20 @@
+task_index: null
+benchmark_root: /work/magroup/shahula/spatiotemporal_transcriptomics_integration/data/scmultisim_popari_stamp_benchmark
+collection_name: spatial_mixing_original_balanced_n5
+diff_cif_fractions: [0.9]
+cohorts: [0, 1, 2, 3, 4]
+num_cells: 500
+num_cifs: 50
+cif_sigma: 0.1
+vary: s
+intrinsic_noise: 1.0
+# Balanced populations are a benchmark control, not an scMultiSim default.
+discrete_pop_size: [100, 100, 100, 100, 100]
+overwrite: false
+
+hydra:
+  job:
+    chdir: false
+  output_subdir: null
+  run:
+    dir: .

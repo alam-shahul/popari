@@ -11,12 +11,14 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial import cKDTree
-from scipy.stats import pearsonr
+from scipy.stats import pearsonr, rankdata, spearmanr
 
 from popari.analysis import (
+    compute_category_edge_rates,
     compute_empirical_correlations,
     compute_posthoc_colocalization,
     compute_spatial_edge_energy_scores,
+    match_categories_to_factors,
 )
 from popari.simulation.metrics import (
     _match_spatial_wasserstein,
@@ -394,6 +396,45 @@ def required_simulation_scores(method: str) -> tuple[dict[str, object], ...]:
     return tuple(requirements)
 
 
+def required_spatial_simulation_scores(method: str) -> tuple[dict[str, object], ...]:
+    """Return cache requirements for simulations with spatial-field truth."""
+
+    requirements = [
+        {"metric": "embedding_spatial_wasserstein_mean_matched", "estimator": ""},
+        {"metric": "embedding_spatial_wasserstein_worst_matched", "estimator": ""},
+    ]
+    if method in LEARNED_AFFINITY_METHODS:
+        estimators = ("learned",)
+    elif method in POSTHOC_AFFINITY_METHODS:
+        estimators = ("empirical", *POSTHOC_ASSOCIATION_KEYS)
+    else:
+        raise ValueError(f"Unknown simulation benchmark method: {method!r}.")
+    requirements.extend(
+        {"metric": "affinity_correlation_swd_matched", "estimator": estimator} for estimator in estimators
+    )
+    return tuple(requirements)
+
+
+def required_spatial_mixing_contrast_scores(method: str) -> tuple[dict[str, object], ...]:
+    """Return cache requirements for the two-sample spatial-mixing contrast."""
+
+    if method in LEARNED_AFFINITY_METHODS:
+        estimators = ("learned",)
+    elif method in POSTHOC_AFFINITY_METHODS:
+        estimators = ("empirical", *POSTHOC_ASSOCIATION_KEYS)
+    else:
+        raise ValueError(f"Unknown simulation benchmark method: {method!r}.")
+    return tuple(
+        {"metric": metric, "estimator": estimator}
+        for estimator in estimators
+        for metric in (
+            "spatial_mixing_contrast_spearman",
+            "spatial_mixing_target_rank_margin",
+            "spatial_mixing_target_sign_accuracy",
+        )
+    )
+
+
 def required_edge_energy_scores(method: str) -> tuple[dict[str, object], ...]:
     """Return cache requirements for spatial edge-energy evaluation."""
 
@@ -494,6 +535,171 @@ def evaluate_edge_energy_result(
     return pd.DataFrame.from_records(records)
 
 
+def evaluate_spatial_simulation_result(
+    dataset: ad.AnnData,
+    *,
+    method: str,
+    run_id: str,
+    result_id: str,
+    random_state: int,
+    affinity_estimators: Mapping[str, str] | None = None,
+) -> pd.DataFrame:
+    """Evaluate spatial-field and affinity recovery without metagene truth."""
+
+    if "ground_truth_X" not in dataset.obsm:
+        raise KeyError("Spatial simulation result is missing obsm['ground_truth_X'].")
+    if affinity_estimators is None:
+        affinity_estimators = simulation_affinity_estimators(method, dataset)
+    dataset.obsm["_ground_truth_proportions"] = _row_normalize(dataset.obsm["ground_truth_X"])
+    compute_empirical_correlations(
+        dataset,
+        scaling=10,
+        feature="_ground_truth_proportions",
+        output="ground_truth_correlation",
+    )
+
+    records = []
+    for dataset_index, sample in enumerate(dataset.popari.sample_names):
+        sample_dataset = dataset[dataset.popari.sample_indices(sample)].copy()
+        sample_dataset.popari.name = sample
+        truth = np.asarray(sample_dataset.obsm["ground_truth_X"])
+        if np.any(truth.sum(axis=0) == 0):
+            raise ValueError(f"Sample {sample!r} does not contain every ground-truth spatial field.")
+        spatial_wasserstein = all_pairs_spatial_wasserstein(sample_dataset)
+        spatial_matched_indices, matched_spatial_wasserstein = _match_spatial_wasserstein(
+            spatial_wasserstein,
+        )
+        metadata = {
+            "method": method,
+            "run_id": str(run_id),
+            "result_id": str(result_id),
+            "random_state": int(random_state),
+            "dataset_index": dataset_index,
+            "dataset_name": sample,
+        }
+        records.extend(
+            {**metadata, "metric": metric, "estimator": "", "score": float(score)}
+            for metric, score in (
+                ("embedding_spatial_wasserstein_mean_matched", np.mean(matched_spatial_wasserstein)),
+                ("embedding_spatial_wasserstein_worst_matched", np.max(matched_spatial_wasserstein)),
+            )
+        )
+        for estimator, affinity_key in affinity_estimators.items():
+            affinity = compute_affinity_correlation(
+                sample_dataset,
+                spatial_matched_indices,
+                spatial_affinity_key=affinity_key,
+            )
+            records.append(
+                {
+                    **metadata,
+                    "metric": "affinity_correlation_swd_matched",
+                    "estimator": estimator,
+                    "score": float(affinity["correlation"]),
+                },
+            )
+    return pd.DataFrame.from_records(records)
+
+
+def evaluate_spatial_mixing_contrast_result(
+    dataset: ad.AnnData,
+    *,
+    method: str,
+    run_id: str,
+    result_id: str,
+    random_state: int,
+    affinity_estimators: Mapping[str, str] | None = None,
+    reference_sample: str = "spatial_mix_45",
+    perturbed_sample: str = "spatial_mix_89",
+) -> pd.DataFrame:
+    """Evaluate recovery of the realized 4-5 versus 8-9 mixing contrast."""
+
+    categories = tuple(map(str, dataset.uns.get("scmultisim", {}).get("cell_types", ())))
+    if not categories:
+        raise KeyError("Spatial-mixing data must define uns['scmultisim']['cell_types'].")
+    required_categories = {"4", "5", "8", "9"}
+    if not required_categories.issubset(categories):
+        missing = sorted(required_categories.difference(categories))
+        raise ValueError(f"Spatial-mixing data are missing required cell types: {missing}.")
+    samples = set(dataset.popari.sample_names)
+    missing_samples = {reference_sample, perturbed_sample}.difference(samples)
+    if missing_samples:
+        raise ValueError(f"Spatial-mixing data are missing samples: {sorted(missing_samples)}.")
+    if affinity_estimators is None:
+        affinity_estimators = simulation_affinity_estimators(method, dataset)
+
+    category_to_factor = match_categories_to_factors(
+        dataset,
+        "cell_type",
+        categories=categories,
+        rescale=True,
+    )
+    factor_indices = category_to_factor.loc[list(categories)].to_numpy(dtype=int)
+    reference_rates = compute_category_edge_rates(
+        dataset,
+        categories=categories,
+        sample=reference_sample,
+    ).to_numpy()
+    perturbed_rates = compute_category_edge_rates(
+        dataset,
+        categories=categories,
+        sample=perturbed_sample,
+    ).to_numpy()
+    truth_contrast = reference_rates - perturbed_rates
+    off_diagonal = ~np.eye(len(categories), dtype=bool)
+    truth_values = truth_contrast[off_diagonal]
+    category_index = {category: index for index, category in enumerate(categories)}
+    positive_pairs = (("4", "5"), ("5", "4"))
+    negative_pairs = (("8", "9"), ("9", "8"))
+
+    metadata = {
+        "method": method,
+        "run_id": str(run_id),
+        "result_id": str(result_id),
+        "random_state": int(random_state),
+        "dataset_index": -1,
+        "dataset_name": f"{reference_sample}-{perturbed_sample}",
+    }
+    records = []
+    for estimator, affinity_key in affinity_estimators.items():
+        matrices = dataset.uns[affinity_key]
+        reference_energy = np.asarray(matrices[reference_sample])[factor_indices][:, factor_indices]
+        perturbed_energy = np.asarray(matrices[perturbed_sample])[factor_indices][:, factor_indices]
+        predicted_contrast = -reference_energy + perturbed_energy
+        predicted_values = predicted_contrast[off_diagonal]
+        if _is_near_constant(truth_values) or _is_near_constant(predicted_values):
+            contrast_spearman = 0.0
+        else:
+            contrast_spearman = float(spearmanr(truth_values, predicted_values).statistic)
+
+        ranks = rankdata(predicted_values, method="average") / len(predicted_values)
+        rank_matrix = np.full(predicted_contrast.shape, np.nan)
+        rank_matrix[off_diagonal] = ranks
+        positive_values = np.array(
+            [predicted_contrast[category_index[left], category_index[right]] for left, right in positive_pairs],
+        )
+        negative_values = np.array(
+            [predicted_contrast[category_index[left], category_index[right]] for left, right in negative_pairs],
+        )
+        positive_ranks = np.array(
+            [rank_matrix[category_index[left], category_index[right]] for left, right in positive_pairs],
+        )
+        negative_ranks = np.array(
+            [rank_matrix[category_index[left], category_index[right]] for left, right in negative_pairs],
+        )
+        scores = {
+            "spatial_mixing_contrast_spearman": contrast_spearman,
+            "spatial_mixing_target_rank_margin": float(positive_ranks.mean() - negative_ranks.mean()),
+            "spatial_mixing_target_sign_accuracy": float(
+                np.concatenate([positive_values > 0, negative_values < 0]).mean(),
+            ),
+        }
+        records.extend(
+            {**metadata, "metric": metric, "estimator": estimator, "score": score} for metric, score in scores.items()
+        )
+    return pd.DataFrame.from_records(records)
+
+
 def evaluate_simulation_result(
     dataset: ad.AnnData,
     *,
@@ -574,8 +780,12 @@ __all__ = [
     aggregate_simulation_scores.__name__,
     align_simulation_result.__name__,
     evaluate_edge_energy_result.__name__,
+    evaluate_spatial_mixing_contrast_result.__name__,
+    evaluate_spatial_simulation_result.__name__,
     evaluate_simulation_result.__name__,
     required_edge_energy_scores.__name__,
+    required_spatial_mixing_contrast_scores.__name__,
+    required_spatial_simulation_scores.__name__,
     required_simulation_scores.__name__,
     select_best_simulation_runs.__name__,
     simulation_affinity_estimators.__name__,

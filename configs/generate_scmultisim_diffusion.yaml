@@ -1,0 +1,23 @@
+task_index: null
+benchmark_root: /work/magroup/shahula/spatiotemporal_transcriptomics_integration/data/scmultisim_popari_stamp_benchmark
+collection_name: spatial_diffusion_no_cci_phyla5_multisample
+cohorts: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+diffusion_times: [0.0, 1.0, 2.0, 4.0]
+replicates_per_time: 3
+num_genes: 200
+num_cells: 500
+num_cifs: 50
+cif_sigma: 0.1
+diff_cif_fraction: 0.9
+vary: s
+intrinsic_noise: 1.0
+discrete_min_pop_size: 20
+discrete_pop_size: [100, 100, 100, 100, 100]
+overwrite: false
+
+hydra:
+  job:
+    chdir: false
+  output_subdir: null
+  run:
+    dir: .

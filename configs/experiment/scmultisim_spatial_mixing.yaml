@@ -1,0 +1,8 @@
+# @package _global_
+
+defaults:
+  - /benchmark: scmultisim_spatial_mixing
+  - _self_
+
+data_root: /work/magroup/shahula/spatiotemporal_transcriptomics_integration/data/scmultisim_popari_stamp_benchmark/spatial_mixing_original_balanced_n20
+result_root: /work/magroup/shahula/spatiotemporal_transcriptomics_integration/data/scmultisim_popari_stamp_benchmark_results/spatial_mixing_original_balanced_n20

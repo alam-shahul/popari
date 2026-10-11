@@ -1,0 +1,8 @@
+# @package _global_
+
+defaults:
+  - /benchmark: scmultisim
+  - _self_
+
+data_root: /work/magroup/shahula/spatiotemporal_transcriptomics_integration/data/scmultisim_popari_stamp_benchmark/spatial_diffusion_no_cci_phyla5_multisample/replicated/cif_sigma_0_1
+result_root: /work/magroup/shahula/spatiotemporal_transcriptomics_integration/data/scmultisim_popari_stamp_benchmark_results/spatial_diffusion_replicated_cif_sigma_0_1

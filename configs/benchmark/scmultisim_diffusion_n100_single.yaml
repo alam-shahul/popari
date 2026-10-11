@@ -1,0 +1,17 @@
+# @package _global_
+
+defaults:
+  - scmultisim
+  - _self_
+
+name: scmultisim-diffusion-n100-single-cif-sigma-0-5-n20-k5-v1
+model_random_states: [0]
+
+methods:
+  popari:
+    model:
+      groups:
+        time_0: [diffusion_0_rep1]
+        time_1: [diffusion_1_rep1]
+        time_2: [diffusion_2_rep1]
+        time_3: [diffusion_3_rep1]
