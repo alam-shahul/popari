@@ -7,7 +7,7 @@ notebooks/*
 !docs/source/tutorial_gallery/kidney_injury_analysis.ipynb
 !notebooks/compile_new_joint_improvement_simulation_results.ipynb
 !notebooks/minimal_popari_simulation.ipynb
-!notebooks/ovarian_analysis_stamp.ipynb
+!notebooks/ovarian_analysis_comparison.ipynb
 !refactored_notebooks/copy_compile_new_hierarchical_simulation_results.ipynb
 !refactored_notebooks/copy_compile_runtime_benchmark_results.ipynb
 !refactored_notebooks/copy_compile_new_scmultisim_simulation_results_n100_single.ipynb
