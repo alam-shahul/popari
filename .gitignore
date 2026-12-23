@@ -9,7 +9,7 @@ notebooks/*
 !notebooks/minimal_popari_simulation.ipynb
 !notebooks/ovarian_analysis_comparison.ipynb
 !refactored_notebooks/copy_compile_new_hierarchical_simulation_results.ipynb
-!refactored_notebooks/copy_compile_runtime_benchmark_results.ipynb
+!notebooks/compile_runtime_benchmark_results.ipynb
 !refactored_notebooks/copy_compile_new_scmultisim_simulation_results_n100_single.ipynb
 popari/genes_ncbi_mus_musculus_proteincoding.py
 *.h5ad
