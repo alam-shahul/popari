@@ -139,7 +139,9 @@ gene sets, and sample trajectories.
     metagene_correlations
     enrichment_barplot
     enrichment_dotplot
+    gene_set_auroc_heatmap
     gene_set_upset
+    metagene_signature_heatmap
     matrix_trend_dotplot
     metagene_enrichment_trends
     normalized_affinity_trends

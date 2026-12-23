@@ -5,19 +5,21 @@ from __future__ import annotations
 import warnings
 from collections.abc import Iterable, Mapping
 from textwrap import fill
-from typing import Optional
+from typing import Literal, Optional
 
 import numpy as np
 import pandas as pd
-from matplotlib import colormaps, gridspec
+from matplotlib import colormaps
 from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 from upsetplot import from_contents, plot
 
 from popari.analysis.gene_sets import compute_gene_set_auroc, order_columns_by_best_row
+from popari.plotting.heatmaps import matrix_heatmap
 
 
 def enrichment_barplot(
@@ -31,9 +33,11 @@ def enrichment_barplot(
     ax: Axes | None = None,
     figsize: tuple[float, float] | None = None,
     cmap: str = "magma",
+    norm: Normalize | None = None,
+    orientation: Literal["horizontal", "vertical"] = "horizontal",
     line_length: int = 30,
 ) -> Figure:
-    """Plot significant Enrichr terms as faceted horizontal bars.
+    """Plot significant enrichment terms as faceted bars.
 
     Args:
         results: Result table returned by :func:`popari.tl.run_enrichr`.
@@ -45,6 +49,9 @@ def enrichment_barplot(
         ax: Existing axes for an ungrouped or single-group plot.
         figsize: Figure size. By default, scale it to the number of panels.
         cmap: Colormap encoding the overlap ratio.
+        norm: Matplotlib color normalization. ``Normalize()`` scales colors to
+            the displayed values. By default, overlap ratios use a 0--1 scale.
+        orientation: Bar direction. Vertical bars have rotated term labels.
         line_length: Maximum wrapped GO-term label width.
 
     Returns:
@@ -52,10 +59,12 @@ def enrichment_barplot(
 
     Raises:
         ValueError: If no terms pass ``cutoff``, required columns are absent,
-            or one axes is supplied for multiple groups.
+            orientation is invalid, or one axes is supplied for multiple groups.
 
     """
 
+    if orientation not in {"horizontal", "vertical"}:
+        raise ValueError("orientation must be 'horizontal' or 'vertical'.")
     if results.empty:
         raise ValueError("results must contain at least one enrichment term.")
     required_columns = {"Term", column}
@@ -92,6 +101,9 @@ def enrichment_barplot(
     grouped_results = (
         [("Enrichment", significant)] if group is None else list(significant.groupby(group, sort=False, observed=True))
     )
+    grouped_results = [
+        (name, group_results.nsmallest(top_term, column).iloc[::-1]) for name, group_results in grouped_results
+    ]
     if ax is not None and len(grouped_results) != 1:
         raise ValueError("ax can only be supplied for an ungrouped or single-group plot.")
 
@@ -110,26 +122,15 @@ def enrichment_barplot(
         figure = ax.figure
         axes = np.asarray([ax])
 
+    if norm is not None:
+        normalization = norm
+        normalization.autoscale_None(
+            np.concatenate([plotted["_color_value"].to_numpy() for _, plotted in grouped_results]),
+        )
     mapper = ScalarMappable(norm=normalization, cmap=colormaps[cmap])
     significance_threshold = -np.log(cutoff)
 
-    for axis, (group_name, group_results) in zip(axes, grouped_results):
-        plotted = group_results.nsmallest(top_term, column).iloc[::-1]
-        axis.barh(
-            np.arange(len(plotted)),
-            plotted["negative_log_pvalue"],
-            color=mapper.to_rgba(plotted["_color_value"]),
-        )
-        axis.axvline(significance_threshold, color="red", linestyle="--", linewidth=1)
-        axis.set_yticks(
-            np.arange(len(plotted)),
-            [fill(term, line_length) for term in plotted["Term"]],
-        )
-        axis.set_title(str(group_name))
-        axis.set_xlabel(r"$-\log(\mathrm{adjusted}\ p)$")
-        axis.set_ylabel("")
-        axis.yaxis.grid(False)
-
+    # Expand constant color limits before assigning the bar colors.
     if colorbar_label is not None:
         figure.colorbar(
             mapper,
@@ -138,6 +139,26 @@ def enrichment_barplot(
             fraction=0.04,
             pad=0.04,
         )
+
+    for axis, (group_name, plotted) in zip(axes, grouped_results):
+        positions = np.arange(len(plotted))
+        labels = [fill(term, line_length) for term in plotted["Term"]]
+        colors = mapper.to_rgba(plotted["_color_value"])
+        if orientation == "horizontal":
+            axis.barh(positions, plotted["negative_log_pvalue"], color=colors)
+            axis.axvline(significance_threshold, color="red", linestyle="--", linewidth=1)
+            axis.set_yticks(positions, labels)
+            axis.set_xlabel(r"$-\log(\mathrm{adjusted}\ p)$")
+            axis.set_ylabel("")
+            axis.yaxis.grid(False)
+        else:
+            axis.bar(positions, plotted["negative_log_pvalue"], color=colors)
+            axis.axhline(significance_threshold, color="red", linestyle="--", linewidth=1)
+            axis.set_xticks(positions, labels, rotation=90)
+            axis.set_ylabel(r"$-\log(\mathrm{adjusted}\ p)$")
+            axis.set_xlabel("")
+            axis.xaxis.grid(False)
+        axis.set_title(str(group_name))
     if title:
         figure.suptitle(title)
     return figure
@@ -213,6 +234,77 @@ def enrichment_dotplot(
     return ax.figure
 
 
+def metagene_signature_heatmap(
+    scores: pd.DataFrame,
+    *,
+    gene_sets: Mapping[str, Iterable[str]],
+    palette: Mapping[str, str],
+    overlap_color: str,
+    ax: Axes | None = None,
+    **heatmap_kwargs,
+) -> Figure:
+    """Plot signature expression with gene-set membership colors on row labels.
+
+    Args:
+        scores: Gene-by-category expression scores with gene names in the index.
+        gene_sets: Mapping from display labels to gene iterables.
+        palette: Label color for each named gene set.
+        overlap_color: Color for genes belonging to more than one set.
+        ax: Existing axes; creates a figure when omitted.
+        **heatmap_kwargs: Styling options forwarded to :func:`matrix_heatmap`.
+            Signature annotations use the standard heatmap layout.
+
+    Returns:
+        Figure containing the heatmap and a colored-text membership legend.
+        Unmatched genes use the neutral color ``#231f20``. Observed overlap
+        combinations are named in the legend, such as ``DAA + DAM``.
+
+    Raises:
+        TypeError: If scores is not a DataFrame with gene names in its index.
+        ValueError: If scores is empty or a rotated layout is requested.
+        KeyError: If a gene set has no palette entry.
+
+    """
+
+    if not isinstance(scores, pd.DataFrame):
+        raise TypeError("scores must be a DataFrame with gene names in its index.")
+    if scores.empty:
+        raise ValueError("scores must contain at least one gene and category.")
+    if heatmap_kwargs.get("mode", "standard") != "standard":
+        raise ValueError("Metagene signature annotations require mode='standard'.")
+    missing_colors = [name for name in gene_sets if name not in palette]
+    if missing_colors:
+        raise KeyError(f"Missing palette colors for gene sets: {missing_colors}.")
+    contents = {name: set(genes) for name, genes in gene_sets.items()}
+    legend_colors = {name: palette[name] for name in contents}
+
+    figure = matrix_heatmap(scores, ax=ax, **heatmap_kwargs)
+    ax = figure.axes[0] if ax is None else ax
+    for gene, tick_label in zip(scores.index, ax.get_yticklabels()):
+        memberships = [name for name, genes in contents.items() if gene in genes]
+        if len(memberships) > 1:
+            color = overlap_color
+            legend_colors[" + ".join(memberships)] = color
+        elif memberships:
+            color = palette[memberships[0]]
+        else:
+            color = "#231f20"
+        tick_label.set_color(color)
+
+    if legend_colors:
+        ax.legend(
+            handles=[Line2D([], [], color=color, label=name) for name, color in legend_colors.items()],
+            labelcolor="linecolor",
+            handlelength=0,
+            handletextpad=0,
+            frameon=False,
+            fontsize="small",
+            loc="upper left",
+            bbox_to_anchor=(0, -0.25),
+        )
+    return figure
+
+
 def gene_set_upset(
     gene_sets: Mapping[str, Iterable[str]],
     *,
@@ -262,7 +354,7 @@ def gene_set_upset(
     return fig
 
 
-def plot_metagene_gene_set_aurocs(
+def gene_set_auroc_heatmap(
     dataset,
     gene_sets,
     metagene_key: str = "M",
@@ -280,35 +372,29 @@ def plot_metagene_gene_set_aurocs(
     sorted_indices = order_columns_by_best_row(aurocs)
     aurocs = aurocs[:, sorted_indices]
 
-    fig = plt.figure(figsize=(num_metagenes * 0.3, num_gene_sets * 0.5))
-    grid_spec = gridspec.GridSpec(2, 1, height_ratios=[1, 0.05])
-    ax = plt.subplot(grid_spec[0])
-    cax = plt.subplot(grid_spec[1])
-
-    row_edges = np.arange(num_gene_sets + 1) - 0.5
-    column_edges = np.arange(num_metagenes + 1) - 0.5
-    image = ax.pcolormesh(
-        column_edges,
-        row_edges,
+    fig, (ax, cax) = plt.subplots(
+        2,
+        1,
+        figsize=(num_metagenes * 0.3, num_gene_sets * 0.5),
+        gridspec_kw={"height_ratios": [1, 0.05]},
+    )
+    _, image = matrix_heatmap(
         aurocs,
+        ax=ax,
         vmin=1 - aurocs.max(),
         vmax=aurocs.max(),
         cmap="bwr",
-        edgecolors="black",
-        linewidth=0.5,
-        shading="flat",
+        cell_grid_color="black",
+        xticklabels=[f"m{k}" for k in sorted_indices],
+        yticklabels=gene_sets.columns.values,
+        colorbar=False,
+        return_image=True,
     )
-    ax.grid(False)
-    ax.set_aspect("equal")
-    ax.set_xlim(-0.5, num_metagenes - 0.5)
-    ax.set_ylim(num_gene_sets - 0.5, -0.5)
-    ax.set_yticks(np.arange(num_gene_sets), gene_sets.columns.values)
-    ax.set_xticks(np.arange(num_metagenes), [f"m{k}" for k in sorted_indices], rotation=90)
 
     for label in ax.get_yticklabels():
         label.set_verticalalignment("top")
     for label in ax.get_xticklabels():
-        label.set_horizontalalignment("left")
+        label.set(rotation=90, ha="left")
 
     fig.colorbar(image, cax=cax, orientation="horizontal")
     return fig

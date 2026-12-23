@@ -1,3 +1,4 @@
+import io
 import warnings
 
 import anndata as ad
@@ -83,6 +84,7 @@ def test_enrichment_barplot_facets_libraries_and_encodes_significance():
         assert all(len(axis.patches) == 1 for axis in plot_axes)
         assert figure._suptitle.get_text() == "Enrichment"
         assert figure.axes[-1].get_ylabel() == "Gene overlap ratio"
+        assert figure.axes[-1].get_ylim() == pytest.approx((0, 1))
     finally:
         _close_figures(figure)
 
@@ -170,33 +172,6 @@ def test_gene_set_upset_accepts_existing_figure():
 def test_gene_set_upset_validates_inputs(gene_sets, background, message):
     with pytest.raises(ValueError, match=message):
         pl.gene_set_upset(gene_sets, background=background)
-
-
-def test_metagene_gene_set_aurocs_uses_single_cell_grid():
-    dataset = ad.AnnData(X=np.ones((2, 4)), var=pd.DataFrame(index=["g0", "g1", "g2", "g3"]))
-    dataset.uns["M"] = np.array(
-        [
-            [4.0, 0.0],
-            [3.0, 1.0],
-            [1.0, 3.0],
-            [0.0, 4.0],
-        ],
-    )
-    gene_sets = pd.DataFrame({"first": ["g0", "g1"], "second": ["g2", "g3"]})
-
-    figure = pl.plot_metagene_gene_set_aurocs(dataset, gene_sets)
-
-    try:
-        axis = figure.axes[0]
-        mesh = axis.collections[0]
-        assert axis.get_xlim() == pytest.approx((-0.5, 1.5))
-        assert axis.get_ylim() == pytest.approx((1.5, -0.5))
-        assert [label.get_text() for label in axis.get_yticklabels()] == ["first", "second"]
-        assert all(not gridline.get_visible() for gridline in axis.get_xgridlines() + axis.get_ygridlines())
-        assert np.allclose(mesh.get_linewidths(), 0.5)
-        assert np.allclose(mesh.get_edgecolors()[0], matplotlib.colors.to_rgba("black"))
-    finally:
-        _close_figures(figure)
 
 
 def test_affinity_difference_plot_returns_figure():
@@ -1311,3 +1286,204 @@ def test_rasterize_scatter_groups_points_with_opaque_axes_background():
         assert collection.get_zorder() == -1
         assert any(patch.get_zorder() == -2 for patch in axis.patches)
     plt.close(figure)
+
+
+@pytest.mark.parametrize(
+    ("scores", "palette", "kwargs", "error", "message"),
+    [
+        (np.ones((2, 2)), {"module": "red"}, {}, TypeError, "DataFrame"),
+        (pd.DataFrame(), {"module": "red"}, {}, ValueError, "at least one"),
+        (pd.DataFrame([[1.0]], index=["gene"]), {}, {}, KeyError, "Missing palette"),
+        (
+            pd.DataFrame([[1.0]], index=["gene"]),
+            {"module": "red"},
+            {"mode": "rotated"},
+            ValueError,
+            "mode='standard'",
+        ),
+    ],
+)
+def test_metagene_signature_heatmap_validates_inputs(scores, palette, kwargs, error, message):
+    existing_figures = plt.get_fignums()
+    with pytest.raises(error, match=message):
+        pl.metagene_signature_heatmap(
+            scores,
+            gene_sets={"module": {"gene"}},
+            palette=palette,
+            overlap_color="green",
+            **kwargs,
+        )
+    assert plt.get_fignums() == existing_figures
+
+
+@pytest.mark.parametrize("orientation", ["horizontal", "vertical"])
+def test_enrichment_barplot_scales_displayed_terms_and_orients_significance(orientation):
+    results = pd.DataFrame(
+        {
+            "Term": ["first", "second", "excluded"],
+            "Overlap Ratio": [0.02, 0.04, 0.99],
+            "Adjusted P-value": [0.001, 0.01, 0.02],
+        },
+    )
+    original = results.copy(deep=True)
+    normalization = matplotlib.colors.Normalize()
+    figure = pl.enrichment_barplot(
+        results,
+        group=None,
+        top_term=2,
+        norm=normalization,
+        orientation=orientation,
+    )
+    try:
+        axis = figure.axes[0]
+        assert (normalization.vmin, normalization.vmax) == pytest.approx((0.02, 0.04))
+        np.testing.assert_allclose(
+            [bar.get_facecolor() for bar in axis.patches],
+            matplotlib.colormaps["magma"]([1.0, 0.0]),
+        )
+        if orientation == "vertical":
+            values = [bar.get_height() for bar in axis.patches]
+            threshold = axis.lines[0].get_ydata()
+            labels = axis.get_xticklabels()
+        else:
+            values = [bar.get_width() for bar in axis.patches]
+            threshold = axis.lines[0].get_xdata()
+            labels = axis.get_yticklabels()
+        np.testing.assert_allclose(values, -np.log([0.01, 0.001]))
+        np.testing.assert_allclose(threshold, [-np.log(0.05)] * 2)
+        assert [label.get_text() for label in labels] == ["second", "first"]
+        pd.testing.assert_frame_equal(results, original)
+    finally:
+        _close_figures(figure)
+
+
+@pytest.mark.parametrize("render_mode", ["image", "rectangles"])
+def test_metagene_signature_heatmap_uses_supplied_axes_and_gene_index(render_mode):
+    scores = pd.DataFrame([[1.0], [2.0]], index=["gene_a", "gene_b"])
+    figure, axes = plt.subplots(1, 2)
+    try:
+        result = pl.metagene_signature_heatmap(
+            scores,
+            gene_sets={"module": iter(["gene_b"])},
+            palette={"module": "red"},
+            overlap_color="green",
+            ax=axes[1],
+            colorbar=False,
+            render_mode=render_mode,
+            yticklabels=["First gene", "Second gene"],
+        )
+        assert result is figure
+        assert len(figure.axes) == 2
+        assert not axes[0].images and not axes[0].patches
+        labels = axes[1].get_yticklabels()
+        assert [label.get_text() for label in labels] == ["First gene", "Second gene"]
+        assert [label.get_color() for label in labels] == ["#231f20", "red"]
+        assert [text.get_text() for text in axes[1].get_legend().get_texts()] == ["module"]
+        if render_mode == "image":
+            np.testing.assert_array_equal(axes[1].images[0].get_array(), scores.to_numpy())
+        else:
+            assert len(axes[1].patches) == scores.size
+    finally:
+        _close_figures(figure)
+
+
+def test_enrichment_barplot_keeps_constant_ratio_colors_consistent_with_colorbar():
+    results = pd.DataFrame({"Term": ["term"], "Overlap Ratio": [0.03], "Adjusted P-value": [0.001]})
+    normalization = matplotlib.colors.Normalize()
+    figure = pl.enrichment_barplot(results, group=None, norm=normalization, orientation="vertical")
+    try:
+        assert normalization.vmin < 0.03 < normalization.vmax
+        np.testing.assert_allclose(
+            figure.axes[0].patches[0].get_facecolor(),
+            matplotlib.colormaps["magma"](normalization(0.03)),
+        )
+    finally:
+        _close_figures(figure)
+
+
+def test_enrichment_barplot_rejects_invalid_orientation():
+    results = pd.DataFrame({"Term": ["term"], "Adjusted P-value": [0.001]})
+    with pytest.raises(ValueError, match="orientation"):
+        pl.enrichment_barplot(results, group=None, orientation="diagonal")
+
+
+def test_gene_set_auroc_heatmap_preserves_ordering_scale_and_cell_grid():
+    dataset = ad.AnnData(X=np.ones((2, 4)), var=pd.DataFrame(index=["g0", "g1", "g2", "g3"]))
+    dataset.uns["M"] = np.array(
+        [
+            [0.0, 4.0],
+            [3.0, 1.0],
+            [1.0, 3.0],
+            [4.0, 0.0],
+        ],
+    )
+    gene_sets = pd.DataFrame({"first": ["g0", "g1"], "second": ["g2", "g3"]})
+
+    figure = pl.gene_set_auroc_heatmap(dataset, gene_sets)
+
+    try:
+        axis = figure.axes[0]
+        mesh = axis.collections[0]
+        assert axis.get_xlim() == pytest.approx((-0.5, 1.5))
+        assert axis.get_ylim() == pytest.approx((1.5, -0.5))
+        assert [label.get_text() for label in axis.get_xticklabels()] == ["m1", "m0"]
+        assert [label.get_text() for label in axis.get_yticklabels()] == ["first", "second"]
+        assert all(label.get_rotation() == 90 for label in axis.get_xticklabels())
+        np.testing.assert_allclose(mesh.get_array(), [[0.75, 0.25], [0.25, 0.75]])
+        assert mesh.get_clim() == pytest.approx((0.25, 0.75))
+        assert figure.axes[1]._colorbar.orientation == "horizontal"
+        np.testing.assert_allclose(figure.get_size_inches(), (0.6, 1.0))
+        assert all(not gridline.get_visible() for gridline in axis.get_xgridlines() + axis.get_ygridlines())
+        assert np.allclose(mesh.get_linewidths(), 0.5)
+        assert np.allclose(mesh.get_edgecolors()[0], matplotlib.colors.to_rgba("black"))
+    finally:
+        _close_figures(figure)
+
+
+def test_metagene_signature_heatmap_preserves_scores_and_membership_colors():
+    scores = pd.DataFrame(
+        [[-1.0, 2.0], [3.0, -4.0], [2.0, 1.0], [-3.0, 0.0]],
+        index=["neither", "dam_only", "shared", "daa_only"],
+        columns=pd.MultiIndex.from_tuples(
+            [("8 months", "Oligo"), ("13 months", "Astro")],
+            names=["comparison", "category"],
+        ),
+    )
+    original = scores.copy(deep=True)
+    palette = {"DAA": "#00aeef", "DAM": "#ed1c24"}
+    figure = pl.metagene_signature_heatmap(
+        scores,
+        gene_sets={"DAA": {"daa_only", "shared"}, "DAM": {"dam_only", "shared"}},
+        palette=palette,
+        overlap_color="#0ea14b",
+        cmap="bwr",
+        center_zero=True,
+        title="m2 signature",
+        figsize=(2, 6),
+        dpi=150,
+    )
+    try:
+        figure.canvas.draw()
+        axis = figure.axes[0]
+        mesh = axis.collections[0]
+        np.testing.assert_array_equal(mesh.get_array(), scores.to_numpy())
+        assert mesh.get_clim() == (-4.0, 4.0)
+        assert mesh.cmap.name == "bwr"
+        assert axis.get_title() == "m2 signature"
+        assert figure.dpi == 150
+        np.testing.assert_allclose(figure.get_size_inches(), (2, 6))
+        assert [tick.get_text() for tick in axis.get_yticklabels()] == list(scores.index)
+        expected_colors = ["#231f20", "#ed1c24", "#0ea14b", "#00aeef"]
+        for tick, color in zip(axis.get_yticklabels(), expected_colors):
+            assert matplotlib.colors.to_rgba(tick.get_color()) == matplotlib.colors.to_rgba(color)
+        legend = axis.get_legend()
+        assert [text.get_text() for text in legend.get_texts()] == ["DAA", "DAM", "DAA + DAM"]
+        for text, color in zip(legend.get_texts(), ["#00aeef", "#ed1c24", "#0ea14b"]):
+            assert matplotlib.colors.to_rgba(text.get_color()) == matplotlib.colors.to_rgba(color)
+        assert not legend.get_frame_on()
+        output = io.BytesIO()
+        figure.savefig(output, format="pdf", bbox_inches="tight")
+        assert output.getvalue().startswith(b"%PDF-")
+        pd.testing.assert_frame_equal(scores, original)
+    finally:
+        _close_figures(figure)

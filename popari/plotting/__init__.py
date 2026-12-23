@@ -11,8 +11,9 @@ from popari.plotting.diagnostics import (
 from popari.plotting.gene_sets import (
     enrichment_barplot,
     enrichment_dotplot,
+    gene_set_auroc_heatmap,
     gene_set_upset,
-    plot_metagene_gene_set_aurocs,
+    metagene_signature_heatmap,
 )
 from popari.plotting.heatmaps import (
     category_marker_heatmap,
@@ -51,18 +52,17 @@ from popari.plotting.trends import (
 from popari.plotting.utils import setup_squarish_axes
 
 __all__ = [
-    cell_category_interaction_scatter.__name__,
-    metagene_enrichment_trends.__name__,
-    metagene_correlations.__name__,
     cell_type_to_metagene.__name__,
     cell_type_to_metagene_difference.__name__,
+    metagene_correlations.__name__,
     metagene_proportion_difference.__name__,
     pretty_spatial_affinities.__name__,
     sparsity.__name__,
     enrichment_barplot.__name__,
     enrichment_dotplot.__name__,
+    gene_set_auroc_heatmap.__name__,
     gene_set_upset.__name__,
-    plot_metagene_gene_set_aurocs.__name__,
+    metagene_signature_heatmap.__name__,
     category_marker_heatmap.__name__,
     confusion_matrix.__name__,
     factor_matching_heatmap.__name__,
@@ -76,6 +76,7 @@ __all__ = [
     affinity_difference.__name__,
     edge_interactions.__name__,
     edge_interactions_panel.__name__,
+    cell_category_interaction_scatter.__name__,
     set_notebook_mode.__name__,
     all_embeddings.__name__,
     clusters_to_categories.__name__,
@@ -86,6 +87,7 @@ __all__ = [
     umap.__name__,
     affinity_magnitude_vs_difference.__name__,
     matrix_trend_dotplot.__name__,
+    metagene_enrichment_trends.__name__,
     normalized_affinity_trends.__name__,
     rasterize_scatter.__name__,
     setup_squarish_axes.__name__,
