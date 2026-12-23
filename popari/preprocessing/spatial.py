@@ -46,7 +46,8 @@ def compute_spatial_neighbors(
             sample_name = "sample_0"
         dataset.obs[sample_key] = pd.Categorical([sample_name] * dataset.n_obs)
     else:
-        dataset.obs[sample_key] = pd.Categorical(dataset.obs[sample_key].astype(str))
+        if not isinstance(dataset.obs[sample_key].dtype, pd.CategoricalDtype):
+            dataset.obs[sample_key] = pd.Categorical(dataset.obs[sample_key].astype(str))
         dataset.obs[sample_key] = dataset.obs[sample_key].cat.remove_unused_categories()
     dataset.uns[SAMPLE_KEY_KEY] = sample_key
 
