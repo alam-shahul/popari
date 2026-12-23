@@ -1,4 +1,4 @@
-"""Postprocessing for learned Popari embeddings."""
+"""Analysis and postprocessing for learned Popari embeddings."""
 
 from __future__ import annotations
 
@@ -12,6 +12,46 @@ from scipy.sparse import csr_matrix
 from scipy.stats import zscore
 
 from popari._sample_axis import SampleAxis
+
+
+def metagene_enrichment_permutation(
+    adata: ad.AnnData,
+    feature_key: str,
+    *,
+    trials: int = 100,
+    seed: int = 0,
+) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """Return observed and null metagene means within each sample.
+
+    Observations with ``obs[feature_key] > 0`` form the observed group. Each
+    trial samples the same number of observations without replacement from
+    the whole sample. Raw embeddings in ``obsm["X"]`` are used.
+
+    Both results are dictionaries keyed by sample name. Observed arrays have
+    shape ``(K,)`` and null arrays have shape ``(trials, K)``. No p-values are
+    calculated.
+
+    """
+    if trials < 1:
+        raise ValueError("trials must be positive.")
+
+    rng = np.random.default_rng(seed)
+    observed = {}
+    null = {}
+    for sample in adata.popari.sample_names:
+        indices = adata.popari.sample_indices(sample)
+        embeddings = np.asarray(adata.obsm["X"])[indices]
+        positive = adata.obs.iloc[indices][feature_key].to_numpy() > 0
+        if not positive.any():
+            raise ValueError(f"{sample} has no observations with non-zero {feature_key}.")
+        observed[sample] = embeddings[positive].mean(axis=0)
+        null[sample] = np.stack(
+            [
+                embeddings[rng.choice(len(embeddings), size=positive.sum(), replace=False)].mean(axis=0)
+                for _ in range(trials)
+            ],
+        )
+    return observed, null
 
 
 def compute_metagene_proportions(

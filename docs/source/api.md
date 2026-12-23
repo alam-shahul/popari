@@ -74,6 +74,7 @@ sample differences, and trajectories.
 
     postprocess_embeddings
     compute_metagene_proportions
+    metagene_enrichment_permutation
     cluster
     cluster_domains
     leiden
@@ -139,6 +140,7 @@ gene sets, and sample trajectories.
     enrichment_dotplot
     gene_set_upset
     matrix_trend_dotplot
+    metagene_enrichment_trends
     normalized_affinity_trends
 ```
 

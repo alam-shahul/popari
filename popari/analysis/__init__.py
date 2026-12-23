@@ -7,7 +7,11 @@ from popari.analysis.differential import (
     compute_category_marker_scores,
     compute_metagene_signature_expression,
 )
-from popari.analysis.embeddings import compute_metagene_proportions, postprocess_embeddings
+from popari.analysis.embeddings import (
+    compute_metagene_proportions,
+    metagene_enrichment_permutation,
+    postprocess_embeddings,
+)
 from popari.analysis.gene_sets import (
     compute_gene_set_auroc,
     compute_gene_set_enrichment,
@@ -54,6 +58,7 @@ from popari.analysis.similarity import calculate_dataset_similarity_matrix, comp
 from popari.analysis.trends import MatrixTrends, matrix_trends, normalized_affinity_trends, propagate_labels
 
 __all__ = [
+    metagene_enrichment_permutation.__name__,
     compute_metagene_feature_correlations.__name__,
     cluster.__name__,
     cluster_domains.__name__,

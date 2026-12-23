@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import anndata as ad
 import numpy as np
@@ -13,6 +13,60 @@ from matplotlib import pyplot as plt
 from popari.analysis.trends import MatrixTrends
 from popari.plotting._samples import resolve_samples
 from popari.plotting.utils import setup_squarish_axes
+
+
+def metagene_enrichment_trends(
+    observed: Mapping[str, np.ndarray],
+    null: Mapping[str, np.ndarray],
+    timepoint_values: Sequence[float],
+    *,
+    metagene_indices: Sequence[int],
+    xlabel: str = "Time",
+    title: str | None = None,
+    figsize: tuple | None = None,
+    dpi: int = 300,
+):
+    """Plot observed metagene means with their 90% random-sampling null bands.
+
+    ``observed`` and ``null`` are returned by
+    :func:`popari.tl.metagene_enrichment_permutation`. Timepoint values must
+    follow the sample order in ``observed``. The bands are the 5th and 95th
+    percentiles of the null means, not confidence intervals for the observations.
+    Each metagene has an independent, zero-based y-axis.
+
+    """
+    samples = tuple(observed)
+    timepoint_values = np.asarray(timepoint_values, dtype=float)
+    if timepoint_values.ndim != 1 or len(timepoint_values) != len(samples):
+        raise ValueError("timepoint_values must contain one value per observed sample.")
+    figure, axes = setup_squarish_axes(
+        len(metagene_indices),
+        figsize=(10, 3 * np.ceil(len(metagene_indices) / 3)) if figsize is None else figsize,
+        dpi=dpi,
+        sharex=True,
+        sharey=False,
+    )
+    for metagene, axis in zip(metagene_indices, axes.flat):
+        values = np.asarray([observed[sample][metagene] for sample in samples])
+        random_values = np.stack([null[sample][:, metagene] for sample in samples], axis=1)
+        axis.fill_between(
+            timepoint_values,
+            np.percentile(random_values, 5, axis=0),
+            np.percentile(random_values, 95, axis=0),
+            color="red",
+            alpha=0.5,
+            label="90% null interval",
+        )
+        axis.plot(timepoint_values, values, color="tab:blue", label="Observed")
+        axis.set_title(f"m{metagene}")
+        axis.set_xticks(timepoint_values)
+        axis.set_ylim(bottom=0)
+    for axis in axes.flat[len(metagene_indices) :]:
+        axis.set_visible(False)
+    figure.supxlabel(xlabel)
+    figure.supylabel("Mean embedding value")
+    figure.suptitle(title)
+    return figure
 
 
 def affinity_magnitude_vs_difference(

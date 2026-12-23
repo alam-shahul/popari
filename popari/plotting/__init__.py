@@ -37,10 +37,16 @@ from popari.plotting.spatial import (
     metagene_embedding,
     umap,
 )
-from popari.plotting.trends import affinity_magnitude_vs_difference, matrix_trend_dotplot, normalized_affinity_trends
+from popari.plotting.trends import (
+    affinity_magnitude_vs_difference,
+    matrix_trend_dotplot,
+    metagene_enrichment_trends,
+    normalized_affinity_trends,
+)
 from popari.plotting.utils import setup_squarish_axes
 
 __all__ = [
+    metagene_enrichment_trends.__name__,
     metagene_correlations.__name__,
     cell_type_to_metagene.__name__,
     cell_type_to_metagene_difference.__name__,
