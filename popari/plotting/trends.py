@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import Literal
 
 import anndata as ad
 import numpy as np
 import scanpy as sc
 from matplotlib import colormaps
 from matplotlib import pyplot as plt
+from matplotlib.ticker import ScalarFormatter
 
 from popari.analysis.trends import MatrixTrends
 from popari.plotting._samples import resolve_samples
@@ -200,13 +202,25 @@ def matrix_trend_dotplot(
     max_dot_size: float = 150,
     cmap: str = "seismic",
     colorbar_label: str = "Pearson correlation",
+    slope_label: str | None = None,
+    size_multiplier: float | None = None,
+    rotation: Literal[0, 90] = 0,
     figsize: tuple[float, float] = (8, 7),
     dpi: int = 300,
 ):
     """Plot trends in a symmetric matrix using color and dot size.
 
     Correlation controls color and absolute regression slope controls size. Only
-    the lower triangle, including the diagonal, is displayed.
+    the lower triangle, including the diagonal, is displayed. When
+    ``slope_label`` is provided, a size legend reports absolute slopes in the
+    input units, with ``slope_label`` as its title. Matplotlib chooses and
+    formats the reference slopes from the plotted sizes. With
+    ``size_multiplier``, dot areas are ``abs(slope) * size_multiplier`` in
+    points squared. Otherwise areas are normalized between ``min_dot_size``
+    and ``max_dot_size`` within each plot.
+
+    ``rotation=90`` turns the triangle clockwise so its right angle is at the
+    top left. The horizontal labels reverse to follow the rotated cells.
 
     """
 
@@ -220,6 +234,10 @@ def matrix_trend_dotplot(
         raise ValueError("labels must contain one name per matrix dimension.")
     if min_dot_size < 0 or max_dot_size < min_dot_size:
         raise ValueError("dot sizes must satisfy 0 <= min_dot_size <= max_dot_size.")
+    if size_multiplier is not None and (not np.isfinite(size_multiplier) or size_multiplier <= 0):
+        raise ValueError("size_multiplier must be finite and positive.")
+    if rotation not in (0, 90):
+        raise ValueError("rotation must be 0 or 90 degrees clockwise.")
 
     triangle = np.tril(np.ones(correlations.shape, dtype=bool))
     triangle &= np.isfinite(correlations) & np.isfinite(slopes)
@@ -231,18 +249,27 @@ def matrix_trend_dotplot(
     if correlation_limit == 0:
         correlation_limit = 1.0
     slope_limit = np.max(np.abs(slopes[rows, columns]))
-    relative_slopes = np.divide(
-        np.abs(slopes[rows, columns]),
-        slope_limit,
-        out=np.zeros(len(rows), dtype=float),
-        where=slope_limit != 0,
-    )
-    sizes = min_dot_size + (max_dot_size - min_dot_size) * relative_slopes
+    if size_multiplier is None:
+        relative_slopes = np.divide(
+            np.abs(slopes[rows, columns]),
+            slope_limit,
+            out=np.zeros(len(rows), dtype=float),
+            where=slope_limit != 0,
+        )
+        sizes = min_dot_size + (max_dot_size - min_dot_size) * relative_slopes
+    else:
+        sizes = np.abs(slopes[rows, columns]) * size_multiplier
+
+    plot_rows, plot_columns = rows, columns
+    xlabels = labels
+    if rotation == 90:
+        plot_rows, plot_columns = columns, len(labels) - 1 - rows
+        xlabels = labels[::-1]
 
     figure, axis = plt.subplots(figsize=figsize, dpi=dpi)
     points = axis.scatter(
-        columns,
-        rows,
+        plot_columns,
+        plot_rows,
         c=correlations[rows, columns],
         s=sizes,
         cmap=cmap,
@@ -251,7 +278,7 @@ def matrix_trend_dotplot(
         edgecolors="black",
         linewidths=0.3,
     )
-    for row, column in zip(rows, columns):
+    for row, column in zip(plot_rows, plot_columns):
         axis.add_patch(
             plt.Rectangle(
                 (column - 0.5, row - 0.5),
@@ -263,7 +290,7 @@ def matrix_trend_dotplot(
             ),
         )
 
-    axis.set_xticks(np.arange(len(labels)), labels, rotation=90)
+    axis.set_xticks(np.arange(len(labels)), xlabels, rotation=90)
     axis.set_yticks(np.arange(len(labels)), labels)
     axis.set_xlim(-0.5, len(labels) - 0.5)
     axis.set_ylim(len(labels) - 0.5, -0.5)
@@ -273,4 +300,36 @@ def matrix_trend_dotplot(
     for spine in axis.spines.values():
         spine.set_visible(False)
     figure.colorbar(points, ax=axis, label=colorbar_label)
+    if slope_label is not None and (size_multiplier is not None or max_dot_size > min_dot_size):
+        if size_multiplier is not None:
+            slope_from_size = lambda area: area / size_multiplier
+        else:
+            slope_from_size = lambda area: (area - min_dot_size) * slope_limit / (max_dot_size - min_dot_size)
+        formatter = ScalarFormatter(useOffset=False, useMathText=False)
+        handles, legend_labels = points.legend_elements(
+            prop="sizes",
+            num=4 if np.ptp(sizes) else None,
+            func=slope_from_size,
+            fmt=formatter,
+            color="gray",
+            markeredgecolor="black",
+        )
+        if handles:
+            # Leave room for long, rotated cell-type labels above the size key.
+            figure.canvas.draw()
+            tick_bottom = min(label.get_window_extent().y0 for label in axis.get_xticklabels())
+            legend_top = axis.transAxes.inverted().transform((0, tick_bottom))[1] - 0.08
+            scale = formatter.get_offset()
+            legend_title = f"{slope_label}\n× {scale}" if scale else slope_label
+            axis.legend(
+                handles=handles,
+                labels=legend_labels,
+                title=legend_title,
+                loc="upper center",
+                bbox_to_anchor=(0.5, legend_top),
+                ncols=len(handles),
+                frameon=False,
+                fontsize="small",
+                title_fontsize="small",
+            )
     return figure

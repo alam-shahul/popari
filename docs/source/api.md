@@ -116,6 +116,7 @@ gene sets, and sample trajectories.
     :toctree: api/
     :recursive:
 
+    set_notebook_mode
     in_situ
     umap
     all_embeddings

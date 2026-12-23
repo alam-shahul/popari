@@ -16,7 +16,9 @@ def set_notebook_mode(mode: Literal["publication", "exploration"] = "exploration
     Args:
         mode: ``"publication"`` preserves PDF text as editable TrueType text,
             rasterizes dense Scanpy scatter artists, and suppresses all Python
-            warnings. ``"exploration"`` restores default PDF fonts, disables
+            warnings. With the inline backend, notebook previews use PNG at
+            100 dpi without changing saved-figure resolution.
+            ``"exploration"`` restores default PDF fonts, disables
             Scanpy's vector-friendly rasterization, and shows warnings normally.
             Both modes disable axes grids.
 
@@ -28,6 +30,10 @@ def set_notebook_mode(mode: Literal["publication", "exploration"] = "exploration
     if mode == "publication":
         matplotlib.rcParams["pdf.fonttype"] = 42
         sc.set_figure_params(vector_friendly=True)
+        if matplotlib.get_backend().lower() in ("inline", "module://matplotlib_inline.backend_inline"):
+            from matplotlib_inline.backend_inline import set_matplotlib_formats
+
+            set_matplotlib_formats("png", dpi=100)
         matplotlib.rcParams["axes.grid"] = False
         warnings.simplefilter("ignore")
     elif mode == "exploration":

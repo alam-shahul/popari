@@ -1634,3 +1634,46 @@ def test_metagene_embedding_preserves_shared_axes_and_figure_title():
             assert not axis.get_frame_on()
     finally:
         _close_figures(figure)
+
+
+@pytest.mark.parametrize("backend", ["inline", "module://matplotlib_inline.backend_inline"])
+def test_publication_mode_uses_small_inline_previews_without_reducing_exports(monkeypatch, backend):
+    from base64 import b64decode
+    from io import BytesIO
+
+    from PIL import Image
+
+    ipython = pytest.importorskip("IPython")
+    inline = pytest.importorskip("matplotlib_inline.backend_inline")
+    shell_class = ipython.core.interactiveshell.InteractiveShell
+    existing_shell = shell_class.initialized()
+    shell = shell_class.instance()
+    for formatter in shell.display_formatter.formatters.values():
+        monkeypatch.setattr(formatter, "type_printers", dict(formatter.type_printers))
+    monkeypatch.setattr(inline.InlineBackend.instance(), "print_figure_kwargs", {"bbox_inches": None})
+    monkeypatch.setattr(matplotlib, "get_backend", lambda: backend)
+    monkeypatch.setattr(sc.settings, "_vector_friendly", sc.settings._vector_friendly)
+
+    with matplotlib.rc_context(), warnings.catch_warnings():
+        figure = None
+        try:
+            pl.set_notebook_mode("publication")
+            figure, axis = plt.subplots(figsize=(2, 1), dpi=300)
+            axis.plot([0, 1], [0, 1])
+
+            preview = shell.display_formatter.formatters["image/png"](figure)
+            with Image.open(BytesIO(b64decode(preview))) as image:
+                assert image.size == (200, 100)
+            for mime in ("image/svg+xml", "image/jpeg", "application/pdf"):
+                assert Figure not in shell.display_formatter.formatters[mime].type_printers
+
+            output = BytesIO()
+            figure.savefig(output, format="png", dpi=300)
+            with Image.open(output) as image:
+                assert image.size == (600, 300)
+            assert figure.dpi == 300
+        finally:
+            if figure is not None:
+                plt.close(figure)
+            if not existing_shell:
+                shell_class.clear_instance()
