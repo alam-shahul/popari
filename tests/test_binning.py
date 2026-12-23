@@ -7,6 +7,33 @@ from popari.model import load_trained_model
 from tests._training import train_model
 
 
+@pytest.mark.parametrize("operation", ["construct", "reload", "reload_expression"])
+def test_hierarchy_preserves_sample_order_with_unequal_samples(
+    adata_factory,
+    hierarchical_model_factory,
+    tmp_path,
+    operation,
+):
+    adata = adata_factory(num_cells=64, replicate_names=["z", "a"])
+    adata = adata[:100].copy()
+    model = hierarchical_model_factory(adata=adata)
+    if operation != "construct":
+        path = tmp_path / "hierarchy"
+        save_anndata_hierarchy(path, model.materialize_results(), ignore_raw_data=operation == "reload_expression")
+        model = load_trained_model(path)
+        if operation == "reload_expression":
+            model._reload_expression(adata)
+    fine, coarse = model.hierarchy
+
+    assert fine.sample_names == coarse.sample_names == ("z", "a")
+    assert len(coarse.sample_axis.indices("z")) != len(coarse.sample_axis.indices("a"))
+    for index, sample in enumerate(coarse.sample_names):
+        assignments = coarse.adata.obsm["bin_assignments"][coarse.sample_axis.indices(sample)]
+        assignments = assignments[:, fine.sample_axis.indices(sample)]
+        expected = assignments @ fine.Ys[index].to_dense().numpy()
+        np.testing.assert_allclose(coarse.Ys[index].to_dense().numpy(), expected)
+
+
 @pytest.mark.baseline
 def test_grid_binning_produces_valid_assignments(adata_factory):
     dataset = adata_factory(num_cells=64, num_replicates=1)

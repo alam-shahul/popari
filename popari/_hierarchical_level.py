@@ -33,6 +33,7 @@ from popari.schema import (
     SCHEMA_VERSION_KEY,
     SPATIAL_AFFINITY_FACTORS_KEY,
     SPATIAL_FACTOR_EMBEDDING_KEY,
+    validate_anndata_hierarchy,
 )
 
 
@@ -657,6 +658,7 @@ class Hierarchy(nn.ModuleList):
     def reconstruct(cls, reloaded_hierarchy: dict, **hierarchical_view_kwargs):
         """Reconstruct a hierarchy from one unified AnnData per level."""
 
+        validate_anndata_hierarchy(reloaded_hierarchy)
         context = hierarchical_view_kwargs["context"]
 
         def reconstruct_level(

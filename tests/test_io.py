@@ -7,7 +7,7 @@ from scipy.sparse import csr_array
 
 from popari.io import load_anndata, load_anndata_hierarchy, save_anndata, save_anndata_hierarchy
 from popari.legacy_io import convert_legacy_anndata, normalize_anndata_hierarchy
-from popari.model import load_trained_model
+from popari.model import load_pretrained, load_trained_model
 from popari.schema import validate_anndata_hierarchy
 from scripts.migrate_popari_artifact import migrate_artifact
 from tests._training import train_model
@@ -301,6 +301,15 @@ def test_hierarchy_validation_requires_coarse_bin_assignments(hierarchical_model
 
     with pytest.raises(ValueError, match=r"missing obsm\['bin_assignments'\]"):
         validate_anndata_hierarchy(hierarchy)
+
+
+def test_load_pretrained_rejects_mismatched_sample_order(hierarchical_model_factory):
+    model = hierarchical_model_factory()
+    hierarchy = model.materialize_results()
+    hierarchy[1].obs["batch"] = hierarchy[1].obs["batch"].cat.reorder_categories(["1", "0"])
+
+    with pytest.raises(ValueError, match="Hierarchy level 1 has samples"):
+        load_pretrained(hierarchy[0], reloaded_hierarchy=hierarchy, hierarchical_levels=2)
 
 
 @pytest.mark.baseline
