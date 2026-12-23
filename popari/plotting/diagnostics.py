@@ -100,7 +100,8 @@ def metagene_proportion_difference(
     ax=None,
     **kde_kwargs,
 ):
-    """Plot a metagene-proportion contrast for each category.
+    """Plot a metagene-proportion contrast for each category without an axes
+    frame.
 
     The plotted score is ``first_metagene - second_metagene``. Subset the
     AnnData before calling this function when the comparison concerns a
@@ -121,9 +122,7 @@ def metagene_proportion_difference(
         raise ValueError(f"obsm[{proportion_key!r}] must be a two-dimensional matrix.")
     for metagene in (first_metagene, second_metagene):
         if not 0 <= metagene < proportions.shape[1]:
-            raise IndexError(
-                f"Metagene index {metagene} is outside [0, {proportions.shape[1]}).",
-            )
+            raise IndexError(f"Metagene index {metagene} is outside [0, {proportions.shape[1]}).")
 
     if ax is None:
         figure, ax = plt.subplots()
@@ -143,9 +142,8 @@ def metagene_proportion_difference(
         ax=ax,
         **kde_kwargs,
     )
-    ax.set_xlabel(
-        f"Metagene proportion difference (m{first_metagene} - m{second_metagene})",
-    )
+    ax.set_xlabel(f"Metagene proportion difference (m{first_metagene} - m{second_metagene})")
+    ax.set_frame_on(False)
     return figure
 
 

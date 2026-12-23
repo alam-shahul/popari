@@ -1004,6 +1004,8 @@ def test_in_situ_uses_shared_categorical_palette_and_spatial_edges():
 
     try:
         axes = figure.axes[:2]
+        assert not figure.legends
+        assert all(axis.get_legend() is not None for axis in axes)
         assert all(any(isinstance(collection, LineCollection) for collection in axis.collections) for axis in axes)
         palettes = []
         for axis in axes:
@@ -1275,17 +1277,27 @@ def test_set_notebook_mode_configures_plotting_and_warnings():
         sc.set_figure_params(vector_friendly=original_vector_friendly)
 
 
-def test_rasterize_scatter_groups_points_with_opaque_axes_background():
+@pytest.mark.parametrize("rasterized", [False, True])
+def test_rasterize_scatter_groups_points_with_opaque_axes_background(rasterized):
     figure, axes = plt.subplots(1, 2)
-    collections = [axis.scatter([0, 1], [1, 0]) for axis in axes]
+    collections = [axis.scatter([0, 1], [1, 0], c=["tab:blue", "tab:orange"], rasterized=rasterized) for axis in axes]
+    expected_colors = [collection.get_facecolors().copy() for collection in collections]
 
     pl.rasterize_scatter(axes)
 
-    for axis, collection in zip(axes, collections, strict=True):
-        assert axis.get_rasterization_zorder() == 0
-        assert collection.get_zorder() == -1
-        assert any(patch.get_zorder() == -2 for patch in axis.patches)
-    plt.close(figure)
+    try:
+        for axis, collection, colors in zip(axes, collections, expected_colors, strict=True):
+            assert axis.get_rasterization_zorder() == 0
+            assert collection.get_zorder() == -1
+            assert any(patch.get_zorder() == -2 for patch in axis.patches)
+            np.testing.assert_array_equal(collection.get_facecolors(), colors)
+        output = io.BytesIO()
+        figure.savefig(output, format="pdf", transparent=True)
+        pdf = output.getvalue()
+        assert b"/Subtype /Image" in pdf
+        assert b"/SMask" not in pdf
+    finally:
+        plt.close(figure)
 
 
 @pytest.mark.parametrize(
@@ -1485,5 +1497,140 @@ def test_metagene_signature_heatmap_preserves_scores_and_membership_colors():
         figure.savefig(output, format="pdf", bbox_inches="tight")
         assert output.getvalue().startswith(b"%PDF-")
         pd.testing.assert_frame_equal(scores, original)
+    finally:
+        _close_figures(figure)
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        (None, ["sample_b", "sample_a"]),
+        ("", ["", ""]),
+        ("Shared", ["Shared", "Shared"]),
+        (["B", "A"], ["B", "A"]),
+    ],
+)
+def test_metagene_embedding_panel_titles(title, expected):
+    dataset = _multisample_spatial_dataset()
+    dataset.obsm["X"] = np.linspace(0, 1, 8).reshape(8, 1)
+    figure = pl.metagene_embedding(dataset, 0, samples=["sample_b", "sample_a"], title=title)
+    try:
+        assert [axis.get_title() for axis in figure.axes] == expected
+    finally:
+        _close_figures(figure)
+
+
+@pytest.mark.parametrize("transpose", [False, True])
+@pytest.mark.parametrize(("image_resolution", "expected_scale"), [(None, 1.0), ("tau", 0.25)])
+def test_all_embeddings_handles_non_hires_image_metadata(transpose, image_resolution, expected_scale):
+    dataset = _multisample_spatial_dataset()
+    dataset.obsm["X"] = np.arange(16, dtype=float).reshape(8, 2)
+    dataset.uns["spatial"] = {
+        sample: {
+            "images": {"tau": np.zeros((2, 2, 3))},
+            "scalefactors": {"tissue_tau_scalef": 0.25, "spot_diameter_fullres": 2.0},
+        }
+        for sample in dataset.popari.sample_names
+    }
+    options = {} if image_resolution is None else {"img_res_key": image_resolution}
+    previous_figures = set(plt.get_fignums())
+    try:
+        figure = pl.all_embeddings(dataset, transpose=transpose, edges_width=0, figsize=(4, 4), **options)
+        axes = np.asarray(figure.axes[:4]).reshape(2, 2)
+        for sample_index, sample in enumerate(dataset.popari.sample_names):
+            expected = dataset.obsm["spatial"][dataset.popari.sample_indices(sample)] * expected_scale
+            for feature in range(2):
+                axis = axes[feature, sample_index] if transpose else axes[sample_index, feature]
+                np.testing.assert_allclose(axis.collections[0].get_offsets(), expected)
+    finally:
+        for number in set(plt.get_fignums()) - previous_figures:
+            plt.close(number)
+
+
+@pytest.mark.parametrize("vector_friendly", [False, True])
+@pytest.mark.parametrize("rasterized", [None, False, True])
+def test_metagene_embedding_rasterization_follows_mode_and_explicit_override(monkeypatch, vector_friendly, rasterized):
+    monkeypatch.setattr(sc.settings, "_vector_friendly", vector_friendly)
+    dataset = ad.AnnData(
+        X=np.ones((4, 1)),
+        obs=pd.DataFrame(
+            {"batch": pd.Categorical(["a", "a", "b", "b"])},
+            index=[f"cell_{index}" for index in range(4)],
+        ),
+    )
+    dataset.obsm["X"] = np.array([[0.1], [0.4], [0.6], [0.9]])
+    dataset.obsm["spatial"] = np.array([[0, 0], [1, 1], [0, 0], [1, 1]])
+    options = {} if rasterized is None else {"rasterized": rasterized}
+    figure = pl.metagene_embedding(dataset, 0, samples=["b", "a"], s=1, **options)
+    try:
+        expected = vector_friendly if rasterized is None else rasterized
+        assert [axis.get_title() for axis in figure.axes] == ["b", "a"]
+        for axis in figure.axes:
+            points = [collection for collection in axis.collections if isinstance(collection, PathCollection)]
+            assert points
+            assert all(collection.get_rasterized() == expected for collection in points)
+    finally:
+        _close_figures(figure)
+
+
+def test_in_situ_figure_legend_preserves_shared_panel_sizes_and_all_categories():
+    dataset = _multisample_spatial_dataset()
+    dataset.obsm["X"] = np.linspace(0, 1, 8).reshape(8, 1)
+    dataset.obs["domain"] = pd.Categorical(
+        ["A", "B", "C", "A", "A", "B", "A", "B"],
+        categories=["A", "B", "C"],
+    )
+    palette = matplotlib.colors.ListedColormap(["red", "green", "blue"])
+    figure, axes = plt.subplots(2, 2, sharex="col", sharey="col", constrained_layout=True)
+    try:
+        pl.in_situ(
+            dataset,
+            color="domain",
+            axes=axes[1],
+            palette=palette,
+            legend_loc="outside right lower",
+            edges_width=0,
+        )
+        pl.metagene_embedding(dataset, 0, axes=axes[0])
+        figure.canvas.draw()
+        assert len(figure.legends) == 1
+        legend = figure.legends[0]
+        assert [text.get_text() for text in legend.get_texts()] == ["A", "B", "C"]
+        for handle, color in zip(legend.legend_handles, palette.colors):
+            np.testing.assert_allclose(handle.get_facecolors()[0], matplotlib.colors.to_rgba(color))
+        assert all(axis.get_legend() is None for axis in axes[1])
+        assert all(axis.get_in_layout() for axis in axes.flat)
+        for column in range(2):
+            np.testing.assert_allclose(
+                axes[0, column].get_window_extent().size,
+                axes[1, column].get_window_extent().size,
+            )
+    finally:
+        _close_figures(figure)
+
+
+def test_metagene_embedding_preserves_shared_axes_and_figure_title():
+    dataset = ad.AnnData(
+        X=np.ones((4, 1)),
+        obs=pd.DataFrame(
+            {"batch": pd.Categorical(["a", "a", "b", "b"])},
+            index=[f"cell_{index}" for index in range(4)],
+        ),
+    )
+    dataset.obsm["X"] = np.array([[0.1, 0.9], [0.4, 0.6], [0.6, 0.4], [0.9, 0.1]])
+    dataset.obsm["spatial"] = np.array([[0, 0], [1, 1], [10, 20], [11, 21]])
+    figure, axes = plt.subplots(2, 2, sharex="col", sharey="col")
+    figure.suptitle("Combined figure")
+    try:
+        for row in range(2):
+            pl.metagene_embedding(dataset, row, samples=["b", "a"], axes=axes[row])
+        assert figure._suptitle.get_text() == "Combined figure"
+        for column in range(2):
+            assert axes[0, column].get_xlim() == axes[1, column].get_xlim()
+            assert axes[0, column].get_ylim() == axes[1, column].get_ylim()
+        for axis in axes.flat:
+            assert axis.yaxis_inverted()
+            assert axis.get_xlabel() == axis.get_ylabel() == ""
+            assert not axis.get_frame_on()
     finally:
         _close_figures(figure)

@@ -29,6 +29,7 @@ def metagene_embedding(
     samples: str | Sequence[str] | None = None,
     axes: Sequence[Axes] | None = None,
     figsize=None,
+    title: str | Sequence[str] | None = None,
     **scatterplot_kwargs,
 ):
     r"""Plot a single metagene in situ across selected samples.
@@ -37,8 +38,14 @@ def metagene_embedding(
         adata: Unified multisample AnnData containing spatial coordinates and embeddings.
         metagene_index: Index of the metagene to plot.
         samples: Sample names to plot. By default, plot every sample.
-        axes: A predefined set of matplotlib axes to plot on.
+        axes: A predefined set of matplotlib axes to plot on. When supplied,
+            the figure title is left unchanged.
         figsize: Size of the complete figure when creating axes.
+        title: Panel titles, as one string or one per sample. By default, use
+            sample names. Pass an empty string to hide panel titles.
+        **scatterplot_kwargs: Additional Seaborn scatter options. Rasterization
+            follows Scanpy's vector-friendly setting unless ``rasterized`` is
+            explicitly supplied.
 
     """
 
@@ -46,11 +53,20 @@ def metagene_embedding(
         adata,
         samples=samples,
     )
+    if title is None:
+        titles = selected_samples
+    elif isinstance(title, str):
+        titles = [title] * len(selected_samples)
+    else:
+        titles = title
+    if len(titles) != len(selected_samples):
+        raise ValueError("title must provide one title per selected sample.")
     legend = scatterplot_kwargs.pop("legend", False)
     default_s = scatterplot_kwargs.pop("s", None)
     linewidth = scatterplot_kwargs.pop("linewidth", 0)
     palette = scatterplot_kwargs.pop("palette", "viridis")
     dpi = scatterplot_kwargs.pop("dpi", 100)
+    scatterplot_kwargs.setdefault("rasterized", sc.settings._vector_friendly)
 
     if axes is None:
         fig, axes = setup_squarish_axes(
@@ -60,6 +76,7 @@ def metagene_embedding(
             dpi=dpi,
             figsize=figsize,
         )
+        fig.suptitle(f"Metagene {metagene_index}")
 
     else:
         axes = np.asarray(axes, dtype=object)
@@ -74,7 +91,7 @@ def metagene_embedding(
     selected_values = np.asarray(adata.obsm["X"])[selected_indices, metagene_index]
     scatterplot_kwargs.setdefault("hue_norm", (selected_values.min(), selected_values.max()))
 
-    for sample, ax in zip(selected_samples, axes.flat):
+    for sample, ax, panel_title in zip(selected_samples, axes.flat, titles):
         dataset = adata[sample_axis.indices(sample)]
         if default_s is None:
             s = round(10000 / len(dataset))
@@ -82,7 +99,7 @@ def metagene_embedding(
             s = default_s
 
         ax.set_aspect("equal", "box")
-        ax.invert_yaxis()
+        ax.yaxis.set_inverted(True)
         ax.set_xticks([], [])  # note you need two lists one for the positions and one for the labels
         ax.set_yticks([], [])  # same for y ticks
         points = dataset.obsm["spatial"]
@@ -106,9 +123,8 @@ def metagene_embedding(
             ax=ax,
             **scatterplot_kwargs,
         )
-        ax.set_title(sample)
-
-    fig.suptitle(f"Metagene {metagene_index}")
+        ax.set(xlabel="", ylabel="", frame_on=False)
+        ax.set_title(panel_title)
 
     return fig
 
@@ -134,6 +150,8 @@ def in_situ(
         axes: Predefined axes with one axis per selected sample.
         figsize: Size of the complete figure when creating axes.
         **spatial_kwargs: Additional arguments for Squidpy's spatial scatter plot.
+            For categorical colors, a ``legend_loc`` such as
+            ``"outside right lower"`` creates one shared figure legend.
 
     """
 
@@ -200,10 +218,13 @@ def in_situ(
             spatial_kwargs.setdefault("vmin", finite_values.min())
             spatial_kwargs.setdefault("vmax", finite_values.max())
     spatial_kwargs.setdefault("title", list(selected_samples))
+    legend_loc = spatial_kwargs.get("legend_loc", "right margin")
+    figure_legend = categorical and isinstance(legend_loc, str) and legend_loc.startswith("outside ")
+    if figure_legend:
+        spatial_kwargs["legend_loc"] = "right margin"
 
     selected_axes = list(axes.flat[: len(selected_samples)])
-    if len(selected_axes) == 1:
-        selected_axes = selected_axes[0]
+    layout_states = [axis.get_in_layout() for axis in selected_axes]
 
     # Squidpy subsets each library before assigning categorical colors. Keep
     # globally defined categories so a category missing from one sample does
@@ -224,12 +245,22 @@ def in_situ(
                 size=size,
                 palette=palette,
                 legend_fontsize=legend_fontsize,
-                ax=selected_axes,
+                ax=selected_axes[0] if len(selected_axes) == 1 else selected_axes,
                 fig=fig,
                 **spatial_kwargs,
             )
     finally:
         sc.settings._vector_friendly = previous_vector_friendly
+        if figure_legend:
+            # Scanpy's categorical legends remove axes from constrained layout.
+            for axis, in_layout in zip(selected_axes, layout_states):
+                axis.set_in_layout(in_layout)
+
+    if figure_legend:
+        handles, labels = selected_axes[-1].get_legend_handles_labels()
+        for axis in selected_axes:
+            axis.get_legend().remove()
+        fig.legend(handles, labels, loc=legend_loc, fontsize=legend_fontsize, frameon=False)
 
     return fig
 
@@ -342,6 +373,7 @@ def all_embeddings(
     *,
     samples: str | Sequence[str] | None = None,
     transpose: bool = False,
+    img_res_key: str | None = None,
     axes=None,
     **spatial_kwargs,
 ):
@@ -351,12 +383,18 @@ def all_embeddings(
     by default. Set ``transpose=True`` to place embedding dimensions in rows
     and samples in columns.
 
+    By default, ``img_res_key=None`` keeps these maps in raw spatial coordinates,
+    independently of attached image metadata. Pass an image-resolution key
+    explicitly to apply its scale factor.
+
     Args:
         adata: Unified multisample AnnData object.
         embedding_key: Key in ``obsm`` containing cell or spot embeddings.
         column_names: Display names for embedding dimensions.
         samples: Sample names to plot. By default, plot every sample.
         transpose: Place samples in columns and embedding dimensions in rows.
+        img_res_key: Image-resolution key used to scale coordinates. By default,
+            use raw spatial coordinates without looking up an image scale factor.
         axes: A predefined array of axes with one cell per sample and embedding.
         **spatial_kwargs: Additional arguments for Squidpy's spatial scatter plot.
 
@@ -439,6 +477,7 @@ def all_embeddings(
             sq.pl.spatial_scatter(
                 extracted,
                 shape=None,
+                img_res_key=img_res_key,
                 color=feature_key,
                 edges_width=edges_width,
                 connectivity_key=connectivity_key,
