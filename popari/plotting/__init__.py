@@ -26,7 +26,12 @@ from popari.plotting.heatmaps import (
     spatial_affinity_factor_heatmap,
     spatial_affinity_heatmap,
 )
-from popari.plotting.interactions import affinity_difference, edge_interactions, edge_interactions_panel
+from popari.plotting.interactions import (
+    affinity_difference,
+    cell_category_interaction_scatter,
+    edge_interactions,
+    edge_interactions_panel,
+)
 from popari.plotting.settings import rasterize_scatter, set_notebook_mode
 from popari.plotting.spatial import (
     all_embeddings,
@@ -46,6 +51,7 @@ from popari.plotting.trends import (
 from popari.plotting.utils import setup_squarish_axes
 
 __all__ = [
+    cell_category_interaction_scatter.__name__,
     metagene_enrichment_trends.__name__,
     metagene_correlations.__name__,
     cell_type_to_metagene.__name__,

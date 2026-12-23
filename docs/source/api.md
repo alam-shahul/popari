@@ -133,6 +133,7 @@ gene sets, and sample trajectories.
     category_marker_heatmap
     edge_interactions
     edge_interactions_panel
+    cell_category_interaction_scatter
     affinity_difference
     metagene_proportion_difference
     metagene_correlations

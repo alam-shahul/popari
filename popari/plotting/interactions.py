@@ -7,16 +7,143 @@ from typing import Optional
 
 import anndata as ad
 import numpy as np
+import pandas as pd
+import seaborn as sns
 import squidpy as sq
 from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
+from matplotlib.figure import Figure
 
 from popari.analysis.interactions import EdgeInteractions
 from popari.plotting._samples import resolve_samples
 from popari.plotting.heatmaps import matrix_heatmap
 from popari.plotting.utils import setup_squarish_axes
+
+
+def cell_category_interaction_scatter(
+    adata: ad.AnnData,
+    interactions: Mapping[str, EdgeInteractions],
+    *,
+    category_key: str,
+    source_category,
+    x,
+    y,
+    sample_metadata: pd.DataFrame | None = None,
+    hue: str | None = None,
+    samples: str | Sequence[str] | None = None,
+    hue_order: Sequence | None = None,
+    ax: Axes | None = None,
+    title: str | None = None,
+    figsize: tuple[float, float] = (4, 4),
+    dpi: int = 300,
+    **scatter_kwargs,
+) -> Figure:
+    """Compare each source cell's accordance with two neighbor categories.
+
+    Each point contains the mean outgoing edge score toward category ``x``
+    and toward category ``y``. Cells lacking either neighborhood are omitted.
+    Supplied interactions are reused without recomputing their affinities.
+
+    Args:
+        adata: Unified multisample AnnData containing the cell annotations.
+        interactions: Precomputed edge interactions keyed by sample name.
+        category_key: Observation column containing cell categories.
+        source_category: Category of the cells to plot.
+        x: Neighbor category whose mean accordance defines the x-coordinate.
+        y: Neighbor category whose mean accordance defines the y-coordinate.
+        sample_metadata: DataFrame indexed by unique sample names. Required
+            when ``hue`` is specified; its row order is ignored.
+        hue: Sample-metadata column used to color the points.
+        samples: Sample names to include; defaults to all samples.
+        hue_order: Order of the color groups, forwarded to Seaborn.
+        ax: Existing axes to draw on; creates a figure when omitted.
+        title: Plot title; defaults to the source category.
+        figsize: Size of a new figure in inches.
+        dpi: Resolution of a new figure.
+        **scatter_kwargs: Additional :func:`seaborn.scatterplot` options.
+
+    Returns:
+        Figure containing the scatterplot. No figure is shown or saved automatically.
+
+    Raises:
+        KeyError: An annotation, interaction result, or metadata entry is missing.
+        ValueError: Interactions are misaligned, metadata is ambiguous or
+            incomplete, or no source cells have both requested neighborhoods.
+
+    """
+
+    if category_key not in adata.obs:
+        raise KeyError(f"Missing category column obs[{category_key!r}].")
+    sample_axis, selected_samples = resolve_samples(adata, samples=samples)
+    missing_results = [sample for sample in selected_samples if sample not in interactions]
+    if missing_results:
+        raise KeyError(f"Missing edge interactions for samples: {missing_results}.")
+
+    if hue is not None:
+        if sample_metadata is None:
+            raise ValueError("sample_metadata is required when hue is specified.")
+        if not sample_metadata.index.is_unique:
+            raise ValueError("sample_metadata must have unique sample names.")
+        if not sample_metadata.columns.is_unique:
+            raise ValueError("sample_metadata must have unique column names.")
+        missing_samples = [sample for sample in selected_samples if sample not in sample_metadata.index]
+        if missing_samples:
+            raise KeyError(f"Missing sample metadata for samples: {missing_samples}.")
+        if hue not in sample_metadata.columns:
+            raise KeyError(f"Missing sample metadata column: {hue!r}.")
+        if hue in (x, y):
+            raise ValueError("The hue column name must differ from the plotted neighbor categories.")
+        if sample_metadata.loc[list(selected_samples), hue].isna().any():
+            raise ValueError("Sample metadata contains missing hue values.")
+
+    frames = []
+    target_categories = list(dict.fromkeys((x, y)))
+    for sample in selected_samples:
+        result = interactions[sample]
+        expected_names = adata.obs_names[sample_axis.indices(sample)]
+        if not result.obs_names.equals(expected_names):
+            raise ValueError(f"Edge interactions for {sample!r} are not aligned to that sample.")
+        labels = adata.obs.loc[result.obs_names, category_key]
+        scores = result.cell_category_summary(
+            labels,
+            source_category=source_category,
+            target_categories=target_categories,
+        ).dropna(subset=target_categories)
+        if scores.empty:
+            continue
+        if hue is not None:
+            scores[hue] = sample_metadata.at[sample, hue]
+        frames.append(scores)
+    if not frames:
+        raise ValueError("No source cells have neighbors in both requested categories.")
+    scores = pd.concat(frames, axis=0)
+
+    options = {"s": 2, "linewidth": 0, "alpha": 1.0, "rasterized": True}
+    if hue is not None:
+        options["palette"] = "deep"
+    options.update(scatter_kwargs)
+    if ax is None:
+        figure, ax = plt.subplots(figsize=figsize, dpi=dpi)
+    else:
+        figure = ax.get_figure()
+    sns.scatterplot(
+        data=scores,
+        x=x,
+        y=y,
+        hue=hue,
+        hue_order=hue_order,
+        ax=ax,
+        **options,
+    )
+    ax.set_xlabel(f"{source_category}-{x} spatial accordance")
+    ax.set_ylabel(f"{source_category}-{y} spatial accordance")
+    ax.set_title(str(source_category) if title is None else title)
+    legend = ax.get_legend()
+    if legend is not None:
+        ax.legend(title=None, frameon=False, markerscale=4)
+    return figure
 
 
 def _edge_score_values(
