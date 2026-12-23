@@ -159,6 +159,24 @@ fig = pl.metagene_correlations(correlations, title="Protein correspondence")
 Set `sample_size=36` and `mean_size=64` for larger sample dots and mean diamonds.
 Both sizes are marker areas in points squared.
 
+Affinity heatmaps support a rotated triangular layout through the shared
+matrix renderer. The standard layout remains the default:
+
+```python
+pl.spatial_affinity_heatmap(adata, mode="rotated")
+pl.affinity_difference(adata, comparison, reference, mode="rotated")
+```
+
+The rotated layout shows the lower triangle, with the diagonal across the top,
+and preserves metagene indexing and color scaling. It can also be requested directly
+with `pl.matrix_heatmap(matrix, mode="rotated")`.
+
+Use `skew=25` for a flatter triangle, for example
+`pl.affinity_difference(adata, comparison, reference, mode="rotated", skew=25)`.
+The default is `skew=15`; larger values flatten the triangle while keeping its
+diagonal horizontal. Values must lie strictly between -45 and 45 degrees.
+This option is ignored in the standard layout.
+
 ## Simulation
 
 Generate and evaluate synthetic multisample spatial transcriptomics data.

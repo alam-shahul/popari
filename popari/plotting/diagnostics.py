@@ -12,14 +12,11 @@ import seaborn as sns
 from matplotlib import colormaps
 from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
-from matplotlib.transforms import Affine2D
-from mpl_toolkits.axisartist import floating_axes
-from mpl_toolkits.axisartist.grid_finder import DictFormatter, FixedLocator
 from scipy.sparse import issparse
 from scipy.stats import wilcoxon, zscore
 
 from popari.plotting._samples import resolve_samples
-from popari.plotting.heatmaps import multireplicate_heatmap
+from popari.plotting.heatmaps import matrix_heatmap
 
 
 def metagene_correlations(
@@ -172,97 +169,38 @@ def pretty_spatial_affinities(
         adata,
         samples=samples,
     )
-    transform_skew = Affine2D().skew_deg(15, 15)
-    transform_rotate = Affine2D().rotate_deg(-45)
-    transform = transform_skew + transform_rotate
-
-    height = len(selected_samples) // 2 + len(selected_samples) % 2
-    width = 2
-    fig = plt.figure(dpi=1200, figsize=(width, height))
-
+    height = (len(selected_samples) + 1) // 2
+    fig, axes = plt.subplots(
+        height,
+        2,
+        squeeze=False,
+        dpi=1200,
+        figsize=(2, height),
+    )
     _, K = adata.uns[metagene_key].shape
 
-    def setup_axes(fig, rect, metagene_ticks):
-        """Setup axes for rotated heatmap plot."""
-
-        grid_locator = FixedLocator([v for v, s in metagene_ticks])
-        tick_formatter = DictFormatter(dict(metagene_ticks))
-
-        grid_helper = floating_axes.GridHelperCurveLinear(
-            transform,
-            extremes=(
-                -0.5,
-                K - 0.5,
-                -0.5,
-                K - 0.5,
-            ),  # TODO: adjust to fit number of metagenes K
-            grid_locator1=grid_locator,
-            tick_formatter1=tick_formatter,
-            grid_locator2=grid_locator,
-            tick_formatter2=tick_formatter,
-        )
-        ax = floating_axes.FloatingSubplot(fig, *rect, grid_helper=grid_helper)
-        fig.add_subplot(ax)
-
-        ax.axis["left"].toggle(ticklabels=False, label=False, ticks=False)
-
-        ax.axis["right"].toggle(ticklabels=True, label=True, ticks=False)
-        ax.axis["top"].toggle(ticks=False)
-
-        ax.axis["bottom"].toggle(ticks=False)
-
-        ax.axis["left"].line.set_linewidth(0)
-        ax.axis["top"].line.set_linewidth(0)
-
-        ax.axis["bottom"].line.set_linewidth(0.1)
-        ax.axis["right"].line.set_linewidth(0.1)
-
-        ax.axis["right"].major_ticklabels.set_axis_direction("right")
-        ax.axis["bottom"].major_ticklabels.set_axis_direction("left")
-
-        aux_ax = ax.get_aux_axes(transform)
-
-        grid_helper.grid_finder.grid_locator1._nbins = 4
-        grid_helper.grid_finder.grid_locator2._nbins = 4
-
-        ax.axis[:].major_ticklabels.set_fontsize(2)
-
-        return ax, aux_ax
-
-    axes = []
     for index, sample in enumerate(selected_samples):
         metagene_labels = adata.uns[metagene_label_key]
         if sample in metagene_labels and isinstance(metagene_labels[sample], dict):
             metagene_labels = metagene_labels[sample]
-
-        metagene_ticks = [(k, f"{metagene_labels[k]}" if k in metagene_labels else "N/A") for k in range(K)]
-
-        rect = (height, width, index + 1)
-        ax, aux_ax = setup_axes(fig, rect, metagene_ticks)
-        ax.set_title(sample, fontsize=2, y=0.5)
-        axes.append(aux_ax)
-
-    mask = np.ones((K, K), dtype=bool)
-    mask[np.triu_indices_from(mask)] = 0
-
-    multireplicate_heatmap(
-        adata,
-        samples=selected_samples,
-        uns=spatial_affinity_key,
-        cmap="bwr",
-        label_values=False,
-        label_font_size=1.5,
-        vmin=-10,
-        vmax=10,
-        mask=mask,
-        axes=np.array(axes),
-    )
-    for ax in axes:
-        im = ax.images
-        cb = im[-1].colorbar
-        cb.remove()
-
-    fig.subplots_adjust(hspace=-0.5, wspace=-0.25)
+        labels = [str(metagene_labels.get(k, "N/A")) for k in range(K)]
+        ax = axes.flat[index]
+        ax.tick_params(labelsize=2)
+        ax.set_title(sample, fontsize=2)
+        matrix_heatmap(
+            adata.uns[spatial_affinity_key][sample],
+            ax=ax,
+            title=sample,
+            mode="rotated",
+            cmap="bwr",
+            vmin=-10,
+            vmax=10,
+            colorbar=False,
+            xticklabels=labels,
+            yticklabels=labels,
+        )
+    for ax in axes.flat[len(selected_samples) :]:
+        ax.set_visible(False)
     return fig
 
 

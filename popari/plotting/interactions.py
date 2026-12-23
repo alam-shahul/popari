@@ -407,7 +407,13 @@ def affinity_difference(
     metagene_labels: Sequence[str] | None = None,
     **heatmap_kwargs,
 ):
-    """Plot one named spatial-affinity matrix minus another."""
+    """Plot one named spatial-affinity matrix minus another.
+
+    Pass ``mode="rotated"`` for a triangular plot with a horizontal diagonal.
+    Increase ``skew`` from its default of 15 degrees for a flatter triangle.
+    Other heatmap options are forwarded to :func:`matrix_heatmap`.
+
+    """
 
     difference = dataset.popari.affinity_difference(
         comparison,

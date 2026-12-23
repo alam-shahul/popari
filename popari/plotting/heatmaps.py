@@ -14,6 +14,10 @@ from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
 from matplotlib.colors import Normalize
 from matplotlib.ticker import FixedLocator
+from matplotlib.transforms import Affine2D
+from mpl_toolkits.axisartist import floating_axes
+from mpl_toolkits.axisartist.grid_finder import DictFormatter
+from mpl_toolkits.axisartist.grid_finder import FixedLocator as AxisLocator
 from scipy.cluster.hierarchy import dendrogram, leaves_list, linkage
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial.distance import cdist, pdist, squareform
@@ -33,7 +37,7 @@ def _matrix_data_and_labels(matrix, xticklabels=None, yticklabels=None):
             yticklabels = matrix.index
         matrix = matrix.to_numpy()
 
-    return np.asarray(matrix), xticklabels, yticklabels
+    return np.asanyarray(matrix), xticklabels, yticklabels
 
 
 def _matrix_absmax(matrices):
@@ -48,6 +52,45 @@ def _matrix_absmax(matrices):
             max_value = max(max_value, float(np.nanmax(np.abs(values))))
 
     return max_value if max_value != 0 else 1.0
+
+
+def _rotated_heatmap_axes(ax, size, xticklabels, yticklabels, skew):
+    """Place the rotated coordinate system inside an existing subplot."""
+
+    transform = Affine2D().skew_deg(skew, skew).rotate_deg(135)
+    positions = np.arange(size)
+    grid_helper = floating_axes.GridHelperCurveLinear(
+        transform,
+        extremes=(-0.5, size - 0.5, -0.5, size - 0.5),
+        grid_locator1=AxisLocator(positions),
+        tick_formatter1=DictFormatter(dict(zip(positions, map(str, xticklabels)))),
+        grid_locator2=AxisLocator(positions),
+        tick_formatter2=DictFormatter(dict(zip(positions, map(str, yticklabels)))),
+    )
+    rotated_ax = ax.inset_axes(
+        [0, 0, 1, 1],
+        axes_class=floating_axes.FloatingAxes,
+        grid_helper=grid_helper,
+    )
+    for side in ("bottom", "right"):
+        rotated_ax.axis[side].set_visible(False)
+    for side in ("left", "top"):
+        rotated_ax.axis[side].toggle(ticklabels=True, ticks=False)
+        rotated_ax.axis[side].line.set_linewidth(0.5)
+        rotated_ax.axis[side].major_ticklabels.invert_axis_direction()
+    tick_size = ax.xaxis.get_tick_params().get("labelsize", plt.rcParams["xtick.labelsize"])
+    rotated_ax.axis[:].major_ticklabels.set_fontsize(tick_size)
+
+    # Keep the complete diagonal cells while cropping the unused half-diamond.
+    corners = transform.transform([[-0.5, -0.5], [-0.5, size - 0.5], [size - 0.5, size - 0.5]])
+    diagonal_corner = transform.transform([[0.5, -0.5]])[0]
+    rotated_ax.set_xlim(corners[:, 0].min(), corners[:, 0].max())
+    rotated_ax.set_ylim(
+        min(diagonal_corner[1], corners[:, 1].min()),
+        max(diagonal_corner[1], corners[:, 1].max()),
+    )
+    ax.set_axis_off()
+    return rotated_ax.get_aux_axes(transform)
 
 
 def matrix_heatmap(
@@ -67,6 +110,8 @@ def matrix_heatmap(
     mask: np.ndarray | None = None,
     xticklabels=None,
     yticklabels=None,
+    mode: str = "standard",
+    skew: float = 15,
     render_mode: str = "mesh",
     return_image: bool = False,
     **imshow_kwargs,
@@ -78,17 +123,40 @@ def matrix_heatmap(
     ``render_mode="rectangles"`` draws each matrix entry as a vector rectangle,
     which exports more reliably to PDF/Illustrator for small publication
     heatmaps. Set ``cell_grid=True`` to draw boundaries around matrix cells.
+    ``mode="rotated"`` displays the lower triangle of a square matrix with
+    its diagonal across the top; ``mode="standard"`` preserves the usual layout.
+    Rotation also applies to heatmap panels and affinity plotting wrappers.
+    In rotated mode, ``skew`` controls the symmetric shear in degrees (default
+    15); larger values produce flatter triangles. It must lie strictly between
+    -45 and 45. The parameter is ignored in standard mode.
 
     """
 
     values, xticklabels, yticklabels = _matrix_data_and_labels(matrix, xticklabels, yticklabels)
-    if mask is not None:
-        values = np.ma.masked_where(mask, values)
+    if mode not in ("standard", "rotated"):
+        raise ValueError("mode must be 'standard' or 'rotated'.")
+    if mode == "rotated" and (values.ndim != 2 or values.shape[0] != values.shape[1]):
+        raise ValueError("Rotated heatmaps require a square matrix.")
+    if mode == "rotated" and not -45 < skew < 45:
+        raise ValueError("skew must lie strictly between -45 and 45 degrees for rotated heatmaps.")
 
+    # Layout and visibility do not change the color scale of the input matrix.
     if center_zero:
         max_value = _matrix_absmax([values])
         imshow_kwargs.setdefault("vmin", -max_value)
         imshow_kwargs.setdefault("vmax", max_value)
+
+    if mode == "rotated":
+        triangle_mask = np.triu(np.ones(values.shape, dtype=bool), k=1)
+        mask = triangle_mask if mask is None else np.logical_or(mask, triangle_mask)
+    if mask is not None:
+        values = np.ma.masked_where(mask, values)
+
+    num_rows, num_columns = values.shape
+    if xticklabels is None:
+        xticklabels = np.arange(num_columns)
+    if yticklabels is None:
+        yticklabels = np.arange(num_rows)
 
     dpi = imshow_kwargs.pop("dpi", 100)
     figsize = imshow_kwargs.pop("figsize", None)
@@ -98,11 +166,12 @@ def matrix_heatmap(
     else:
         fig = ax.get_figure()
 
+    plot_ax = _rotated_heatmap_axes(ax, num_rows, xticklabels, yticklabels, skew) if mode == "rotated" else ax
+
     if render_mode == "image":
-        image = ax.imshow(values, cmap=cmap, interpolation="nearest", aspect=aspect, **imshow_kwargs)
+        image = plot_ax.imshow(values, cmap=cmap, interpolation="nearest", aspect=aspect, **imshow_kwargs)
     elif render_mode == "mesh":
-        num_rows, num_columns = values.shape
-        image = ax.pcolormesh(
+        image = plot_ax.pcolormesh(
             np.arange(num_columns + 1) - 0.5,
             np.arange(num_rows + 1) - 0.5,
             values,
@@ -112,9 +181,10 @@ def matrix_heatmap(
             linewidth=cell_grid_width if cell_grid else 0,
             **imshow_kwargs,
         )
-        ax.set_xlim(-0.5, num_columns - 0.5)
-        ax.set_ylim(num_rows - 0.5, -0.5)
-        ax.set_aspect(aspect)
+        if mode == "standard":
+            ax.set_xlim(-0.5, num_columns - 0.5)
+            ax.set_ylim(num_rows - 0.5, -0.5)
+            ax.set_aspect(aspect)
     elif render_mode == "rectangles":
         norm = imshow_kwargs.pop("norm", None)
         vmin = imshow_kwargs.pop("vmin", None)
@@ -151,11 +221,12 @@ def matrix_heatmap(
                     linewidth=cell_grid_width if cell_grid else 0,
                     alpha=alpha,
                 )
-                ax.add_patch(rectangle)
+                plot_ax.add_patch(rectangle)
 
-        ax.set_xlim(-0.5, num_columns - 0.5)
-        ax.set_ylim(num_rows - 0.5, -0.5)
-        ax.set_aspect(aspect)
+        if mode == "standard":
+            ax.set_xlim(-0.5, num_columns - 0.5)
+            ax.set_ylim(num_rows - 0.5, -0.5)
+            ax.set_aspect(aspect)
         image = cm.ScalarMappable(norm=norm, cmap=cmap_object)
         image.set_array(visible_values)
     else:
@@ -163,15 +234,11 @@ def matrix_heatmap(
     if title is not None:
         ax.set_title(title)
 
-    num_rows, num_columns = values.shape
-    if xticklabels is None:
-        xticklabels = np.arange(num_columns)
-    if yticklabels is None:
-        yticklabels = np.arange(num_rows)
-    ax.set_xticks(np.arange(num_columns), xticklabels, rotation=45, ha="right")
-    ax.set_yticks(np.arange(num_rows), yticklabels)
-    ax.grid(False)
-    if cell_grid and render_mode == "image":
+    if mode == "standard":
+        ax.set_xticks(np.arange(num_columns), xticklabels, rotation=45, ha="right")
+        ax.set_yticks(np.arange(num_rows), yticklabels)
+        ax.grid(False)
+    if cell_grid and render_mode == "image" and mode == "standard":
         ax.set_xticks(np.arange(num_columns + 1) - 0.5, minor=True)
         ax.set_yticks(np.arange(num_rows + 1) - 0.5, minor=True)
         ax.grid(which="minor", color=cell_grid_color, linewidth=cell_grid_width)
@@ -179,9 +246,10 @@ def matrix_heatmap(
 
     if label_values:
         font_size = 8 if label_font_size is None else label_font_size
+        value_mask = np.ma.getmaskarray(values)
         for (row, column), value in np.ndenumerate(np.asarray(values)):
-            if mask is None or not mask[row, column]:
-                ax.text(column, row, f"{value:.2g}", ha="center", va="center", fontsize=font_size)
+            if not value_mask[row, column]:
+                plot_ax.text(column, row, f"{value:.2g}", ha="center", va="center", fontsize=font_size)
 
     if colorbar:
         cbar = fig.colorbar(image, ax=ax, orientation="vertical", fraction=0.046, pad=0.04)
@@ -566,6 +634,7 @@ def spatial_affinity_heatmap(
         axes: A predefined set of matplotlib axes to plot on.
         metagene_order: Optional permutation or subset of metagene indices.
         **heatmap_kwargs: Arguments passed to :func:`matrix_heatmap_panel`.
+            Use ``mode="rotated"`` for triangular matrices with horizontal diagonals.
 
     """
 
