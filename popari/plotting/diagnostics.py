@@ -7,9 +7,11 @@ from typing import Optional
 
 import anndata as ad
 import numpy as np
+import pandas as pd
 import seaborn as sns
 from matplotlib import colormaps
 from matplotlib import pyplot as plt
+from matplotlib.axes import Axes
 from matplotlib.transforms import Affine2D
 from mpl_toolkits.axisartist import floating_axes
 from mpl_toolkits.axisartist.grid_finder import DictFormatter, FixedLocator
@@ -18,6 +20,75 @@ from scipy.stats import wilcoxon, zscore
 
 from popari.plotting._samples import resolve_samples
 from popari.plotting.heatmaps import multireplicate_heatmap
+
+
+def metagene_correlations(
+    correlations: pd.DataFrame,
+    *,
+    ax: Axes | None = None,
+    title: str | None = None,
+    figsize=None,
+    dpi: int = 100,
+    ylim: tuple[float, float] | None = None,
+    sample_size: float = 12,
+    mean_size: float = 24,
+):
+    """Plot sample-level correlations and their mean for each metagene.
+
+    Args:
+        correlations: Sample-by-metagene DataFrame, as returned by
+            :func:`popari.tl.compute_metagene_feature_correlations`.
+        ax: Existing axes; creates a figure when omitted.
+        title: Optional plot title.
+        figsize: Figure size when creating axes.
+        dpi: Figure resolution when creating axes.
+        ylim: Optional common correlation limits for comparing separate plots.
+        sample_size: Area of sample dots in points squared (Matplotlib's ``s``).
+        mean_size: Area of mean diamonds in points squared.
+
+    Returns:
+        Figure with gray sample points and black diamonds for the equally
+        weighted sample means. Column order and labels are preserved.
+
+    """
+
+    if not isinstance(correlations, pd.DataFrame):
+        raise TypeError("correlations must be a sample-by-metagene DataFrame.")
+    if correlations.empty:
+        raise ValueError("correlations must contain at least one sample and metagene.")
+    if ax is None:
+        figure, ax = plt.subplots(figsize=figsize, dpi=dpi)
+    else:
+        figure = ax.get_figure()
+
+    positions = np.arange(len(correlations.columns))
+    ax.scatter(
+        np.tile(positions, len(correlations)),
+        correlations.to_numpy(dtype=float).ravel(),
+        s=sample_size,
+        color="#b0b0b0",
+        linewidths=0,
+        label="Sample",
+    )
+    ax.scatter(
+        positions,
+        correlations.mean(axis=0),
+        s=mean_size,
+        marker="D",
+        color="#231f20",
+        linewidths=0,
+        label="Mean",
+    )
+    ax.axhline(0, color="gray", linewidth=0.6, zorder=0)
+    ax.set_xticks(positions, correlations.columns)
+    ax.set_xlabel("Metagene")
+    ax.set_ylabel("Pearson correlation")
+    if title is not None:
+        ax.set_title(title)
+    if ylim is not None:
+        ax.set_ylim(ylim)
+    ax.legend(frameon=False, fontsize="small")
+    return figure
 
 
 def metagene_proportion_difference(
@@ -53,7 +124,9 @@ def metagene_proportion_difference(
         raise ValueError(f"obsm[{proportion_key!r}] must be a two-dimensional matrix.")
     for metagene in (first_metagene, second_metagene):
         if not 0 <= metagene < proportions.shape[1]:
-            raise IndexError(f"Metagene index {metagene} is outside [0, {proportions.shape[1]}).")
+            raise IndexError(
+                f"Metagene index {metagene} is outside [0, {proportions.shape[1]}).",
+            )
 
     if ax is None:
         figure, ax = plt.subplots()
@@ -73,7 +146,9 @@ def metagene_proportion_difference(
         ax=ax,
         **kde_kwargs,
     )
-    ax.set_xlabel(f"Metagene proportion difference (m{first_metagene} - m{second_metagene})")
+    ax.set_xlabel(
+        f"Metagene proportion difference (m{first_metagene} - m{second_metagene})",
+    )
     return figure
 
 
@@ -115,7 +190,12 @@ def pretty_spatial_affinities(
 
         grid_helper = floating_axes.GridHelperCurveLinear(
             transform,
-            extremes=(-0.5, K - 0.5, -0.5, K - 0.5),  # TODO: adjust to fit number of metagenes K
+            extremes=(
+                -0.5,
+                K - 0.5,
+                -0.5,
+                K - 0.5,
+            ),  # TODO: adjust to fit number of metagenes K
             grid_locator1=grid_locator,
             tick_formatter1=tick_formatter,
             grid_locator2=grid_locator,
@@ -271,7 +351,15 @@ def cell_type_to_metagene(
     if figsize is None:
         figsize = (K, len(cell_types))
 
-    fig, axes = plt.subplots(len(cell_types), 1, figsize=figsize, sharex=True, dpi=300, **subplot_kwargs, squeeze=False)
+    fig, axes = plt.subplots(
+        len(cell_types),
+        1,
+        figsize=figsize,
+        sharex=True,
+        dpi=300,
+        **subplot_kwargs,
+        squeeze=False,
+    )
 
     ordered_genes = dataset.var_names
     #     axes[0].set_title("Gene Rank")
@@ -307,13 +395,22 @@ def cell_type_to_metagene(
                 continue
             other_distribution = rank_distributions[other_index]
             difference_distribution = best_distribution - other_distribution
-            p_value = wilcoxon(difference_distribution, alternative=alternative_hypothesis).pvalue
+            p_value = wilcoxon(
+                difference_distribution,
+                alternative=alternative_hypothesis,
+            ).pvalue
             p_values.append(p_value)
 
         #         print(p_values)
         is_significant = (np.array(p_values) < (0.05 // len(p_values))).all()
 
-        ax.text(1.05, 1, f"n={num_de_genes}[{num_actual_de_genes}]", transform=ax.transAxes, fontsize=figsize[0] + 2)
+        ax.text(
+            1.05,
+            1,
+            f"n={num_de_genes}[{num_actual_de_genes}]",
+            transform=ax.transAxes,
+            fontsize=figsize[0] + 2,
+        )
 
         if plot_type == "violin":
             plot = ax.violinplot(rank_distributions, showextrema=True, showmedians=True)
@@ -321,7 +418,12 @@ def cell_type_to_metagene(
             plot["bodies"][0].set_zorder(4)
         elif plot_type == "box":
             medianprops = dict(linewidth=2, color="brown")
-            plot = ax.boxplot(rank_distributions, widths=0.8, patch_artist=True, medianprops=medianprops)
+            plot = ax.boxplot(
+                rank_distributions,
+                widths=0.8,
+                patch_artist=True,
+                medianprops=medianprops,
+            )
             for median in plot["medians"]:
                 median.set_zorder(1)
                 median.set_label("Median rank")
@@ -378,7 +480,14 @@ def cell_type_to_metagene(
     ax.set_xticks(np.arange(len(metagene_index)) + 1)
     ax.set_xticklabels([f"m{m}" for m in metagene_index])
 
-    plt.subplots_adjust(left=None, bottom=None, right=None, top=None, wspace=None, hspace=0.1)
+    plt.subplots_adjust(
+        left=None,
+        bottom=None,
+        right=None,
+        top=None,
+        wspace=None,
+        hspace=0.1,
+    )
 
     lines_labels = [ax.get_legend_handles_labels() for ax in fig.axes]
     lines, labels = (sum(lol, []) for lol in zip(*lines_labels))
@@ -469,7 +578,10 @@ def cell_type_to_metagene_difference(
         difference_distribution = first_metagene_de_gene_ranks - second_metagene_de_gene_ranks
         difference_distributions.append(difference_distribution)
 
-        p_value = wilcoxon(difference_distribution, alternative=alternative_hypothesis).pvalue
+        p_value = wilcoxon(
+            difference_distribution,
+            alternative=alternative_hypothesis,
+        ).pvalue
         p_values.append(p_value)
 
     cell_type_means = [np.median(distribution) for distribution in difference_distributions]
@@ -486,7 +598,12 @@ def cell_type_to_metagene_difference(
         plot["bodies"][0].set_zorder(4)
     elif plot_type == "box":
         medianprops = dict(linewidth=2, color="brown")
-        plot = ax.boxplot(difference_distributions, widths=0.8, patch_artist=True, medianprops=medianprops)
+        plot = ax.boxplot(
+            difference_distributions,
+            widths=0.8,
+            patch_artist=True,
+            medianprops=medianprops,
+        )
         for median in plot["medians"]:
             median.set_zorder(1)
             median.set_label("Median difference")
@@ -524,13 +641,15 @@ def cell_type_to_metagene_difference(
     top_tick = num_genes // tick_interval
     y_ticks = [i * tick_interval for i in range(-top_tick, top_tick + 1)]
     y_ticklabels = [
-        y_tick if y_tick in (-top_tick * tick_interval, 0, top_tick * tick_interval) else "" for y_tick in y_ticks
+        (y_tick if y_tick in (-top_tick * tick_interval, 0, top_tick * tick_interval) else "") for y_tick in y_ticks
     ]
     ax.set_yticks(y_ticks)
     ax.set_yticklabels(y_ticklabels)
 
     ax.tick_params(axis="x", bottom=False)
-    ax.set_ylabel(f"Difference distribution between m{first_metagene} and m{second_metagene}")
+    ax.set_ylabel(
+        f"Difference distribution between m{first_metagene} and m{second_metagene}",
+    )
 
     ax.yaxis.tick_right()
     for side, spine in ax.spines.items():
@@ -543,7 +662,14 @@ def cell_type_to_metagene_difference(
     ax.set_xticks(np.arange(len(cell_types)) + 1)
     ax.set_xticklabels(cell_types, rotation=-30, ha="left")
 
-    plt.subplots_adjust(left=None, bottom=None, right=None, top=None, wspace=None, hspace=0.1)
+    plt.subplots_adjust(
+        left=None,
+        bottom=None,
+        right=None,
+        top=None,
+        wspace=None,
+        hspace=0.1,
+    )
 
     lines_labels = [ax.get_legend_handles_labels() for ax in fig.axes]
     lines, labels = (sum(lol, []) for lol in zip(*lines_labels))

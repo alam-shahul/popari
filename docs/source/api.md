@@ -98,6 +98,7 @@ sample differences, and trajectories.
     match_categories_to_factors
     aggregate_sample_matrices
     calculate_dataset_similarity_matrix
+    compute_metagene_feature_correlations
     matrix_trends
     normalized_affinity_trends
 ```
@@ -133,12 +134,27 @@ gene sets, and sample trajectories.
     edge_interactions_panel
     affinity_difference
     metagene_proportion_difference
+    metagene_correlations
     enrichment_barplot
     enrichment_dotplot
     gene_set_upset
     matrix_trend_dotplot
     normalized_affinity_trends
 ```
+
+Compare metagene activities with an observation feature using
+`tl.compute_metagene_feature_correlations`. It returns a sample-by-metagene
+DataFrame; `pl.metagene_correlations` shows individual samples and their mean:
+
+```python
+correlations = tl.compute_metagene_feature_correlations(
+    adata, "image_summary_features", feature_column="summary_ch-0_mean"
+)
+fig = pl.metagene_correlations(correlations, title="Protein correspondence")
+```
+
+Set `sample_size=36` and `mean_size=64` for larger sample dots and mean diamonds.
+Both sizes are marker areas in points squared.
 
 ## Simulation
 

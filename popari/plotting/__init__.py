@@ -3,6 +3,7 @@
 from popari.plotting.diagnostics import (
     cell_type_to_metagene,
     cell_type_to_metagene_difference,
+    metagene_correlations,
     metagene_proportion_difference,
     pretty_spatial_affinities,
     sparsity,
@@ -40,6 +41,7 @@ from popari.plotting.trends import affinity_magnitude_vs_difference, matrix_tren
 from popari.plotting.utils import setup_squarish_axes
 
 __all__ = [
+    metagene_correlations.__name__,
     cell_type_to_metagene.__name__,
     cell_type_to_metagene_difference.__name__,
     metagene_proportion_difference.__name__,

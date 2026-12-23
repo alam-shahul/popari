@@ -50,10 +50,11 @@ from popari.analysis.metrics import (
     score_marker_expression,
 )
 from popari.analysis.samples import aggregate_sample_matrices
-from popari.analysis.similarity import calculate_dataset_similarity_matrix
+from popari.analysis.similarity import calculate_dataset_similarity_matrix, compute_metagene_feature_correlations
 from popari.analysis.trends import MatrixTrends, matrix_trends, normalized_affinity_trends, propagate_labels
 
 __all__ = [
+    compute_metagene_feature_correlations.__name__,
     cluster.__name__,
     cluster_domains.__name__,
     leiden.__name__,
