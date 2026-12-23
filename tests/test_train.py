@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
@@ -450,3 +450,34 @@ def test_superresolve_applies_both_stages_per_level(monkeypatch):
     ]
     assert trainer.superresolution_completed
     assert trainer.spatial_affinity_optimizer is None
+
+
+def test_superresolve_supports_original_thymus_schedule(monkeypatch, hierarchical_model_factory):
+    model = hierarchical_model_factory(hierarchical_levels=2)
+    trainer = Trainer(model)
+    fine_level, coarse_level = model.hierarchy
+    coarse_tensors = [coarse_level.metagenes, coarse_level.embeddings, *coarse_level.spatial_affinity.parameters()]
+    original_coarse = [tensor.detach().clone() for tensor in coarse_tensors]
+    stage = Mock()
+    fit_affinities = Mock(return_value=np.zeros(fine_level.num_replicates))
+    monkeypatch.setattr(trainer, "_superresolve_stage", stage)
+    monkeypatch.setattr(trainer, "_update_spatial_affinities", fit_affinities)
+
+    for learning_rate, n_epochs, fit in [(1, 5000, False), (0.1, 10000, False), (0.1, 100, True)]:
+        trainer.superresolve(
+            learning_rates=(learning_rate,),
+            n_epochs=n_epochs,
+            tol=1e-6,
+            use_manual_gradients=True,
+            update_spatial_affinities=fit,
+        )
+        assert fit_affinities.call_count == int(fit)
+
+    assert stage.call_args_list == [
+        call(fine_level, coarse_level, learning_rate=1, n_epochs=5000, tol=1e-6, use_manual_gradients=True),
+        call(fine_level, coarse_level, learning_rate=0.1, n_epochs=10000, tol=1e-6, use_manual_gradients=True),
+        call(fine_level, coarse_level, learning_rate=0.1, n_epochs=100, tol=1e-6, use_manual_gradients=True),
+    ]
+    assert fit_affinities.call_args.args[0] is fine_level
+    for before, after in zip(original_coarse, coarse_tensors, strict=True):
+        torch.testing.assert_close(before, after, rtol=0, atol=0)

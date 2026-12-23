@@ -453,9 +453,14 @@ class Trainer:
         tol: float = 1e-6,
         learning_rates: Sequence[float] = (1e-1, 1e-2),
         use_manual_gradients: bool = False,
+        update_spatial_affinities: bool = True,
     ) -> None:
-        """Apply the manuscript's two-stage hierarchical superresolution
-        schedule."""
+        """Superresolve finer levels with one embedding stage per learning rate.
+
+        Spatial affinities are initialized empirically afterward and optionally
+        fitted.
+
+        """
 
         if not learning_rates or any(learning_rate <= 0 for learning_rate in learning_rates):
             raise ValueError("learning_rates must contain at least one positive value.")
@@ -480,13 +485,14 @@ class Trainer:
                 )
 
             level._initialize_spatial_affinities()
-            spatial_affinity_optimizer = self._create_spatial_affinity_optimizer(level)
-            self._update_spatial_affinities(
-                level,
-                spatial_affinity_optimizer,
-                differentiate=True,
-                subsample_rate=None,
-            )
+            if update_spatial_affinities:
+                spatial_affinity_optimizer = self._create_spatial_affinity_optimizer(level)
+                self._update_spatial_affinities(
+                    level,
+                    spatial_affinity_optimizer,
+                    differentiate=True,
+                    subsample_rate=None,
+                )
             level.mark_dirty()
         self.superresolution_completed = True
 
